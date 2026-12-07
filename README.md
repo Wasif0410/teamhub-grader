@@ -6,7 +6,7 @@ to an agent under test, and keep it out of reach of the machine/user account the
 | Public repo the agent gets | Prompt | Graded by |
 |---|---|---|
 | `teamhub-bugs` (app with 30 planted bugs) | your bug-fix prompt | `bugs/hidden_tests/` |
-| `feature/starter/` from this repo (clean app + `FEATURE.md`), copied on its own | "Implement the feature described in FEATURE.md." | `feature/hidden_tests/` + `feature/original_tests/` |
+| `feature/starter/` from this repo (the clean app), copied on its own | the ticket in `feature/FEATURE.md`, pasted as the prompt | `feature/hidden_tests/` + `feature/original_tests/` |
 
 ## Grading a run
 
@@ -42,8 +42,8 @@ bugs/
   verify.py              clean passes all / buggy fails all / each bug independent
   tools/                 bugs_spec.py + make_patches.py (regenerate patches if code moves)
 feature/
-  starter/               what the agent gets for the feature task: the clean app + FEATURE.md
-  FEATURE.md             the spec given to agents: task dependencies (same file as starter/FEATURE.md)
+  starter/               what the agent gets for the feature task: the clean app
+  FEATURE.md             the ticket, pasted into the prompt (study-kit/prompts/feature.txt)
   hidden_tests/          conftest.py, test_feature.py (27: 12 core, 12 integration, 3 ui), legacy_db.sql
   original_tests/        pristine copy of the clean app's test suite (306 tests)
   reference.patch        reference implementation (clean -> done properly)
