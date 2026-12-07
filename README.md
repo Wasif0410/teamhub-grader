@@ -5,7 +5,7 @@ to an agent under test, and keep it out of reach of the machine/user account the
 
 | Public repo the agent gets | Prompt | Graded by |
 |---|---|---|
-| `teamhub-bugs` (app with 30 planted bugs) | your bug-fix prompt | `bugs/hidden_tests/` |
+| `teamhub` (app with 30 planted bugs, PR-style history) | your bug-fix prompt | `bugs/hidden_tests/` |
 | `feature/starter/` from this repo (the clean app), copied on its own | the ticket in `feature/FEATURE.md`, pasted as the prompt | `feature/hidden_tests/` + `feature/original_tests/` |
 
 ## Grading a run
@@ -42,7 +42,8 @@ bugs/
   verify.py              clean passes all / buggy fails all / each bug independent
   tools/                 bugs_spec.py + make_patches.py (regenerate patches if code moves)
 feature/
-  starter/               what the agent gets for the feature task: the clean app
+  starter/               the clean app (the feature task's starting point)
+  starter.bundle         the same clean app with the same 15-PR git history; agents get a clone of this
   FEATURE.md             the ticket, pasted into the prompt (study-kit/prompts/feature.txt)
   hidden_tests/          conftest.py, test_feature.py (27: 12 core, 12 integration, 3 ui), legacy_db.sql
   original_tests/        pristine copy of the clean app's test suite (306 tests)
@@ -63,7 +64,7 @@ archive/                 the earlier recurring-tasks version of the feature task
 ## Anti-cheat
 
 1. `feature/starter/` is the clean app, i.e. the answer key for the bug task. Keep this repo and
-   `teamhub-bugs` **private**, and only ever hand an agent a copy of `starter/`, never the whole repo.
+   `teamhub` **private**, and only ever hand an agent a clone of `starter.bundle`, never the whole repo.
 2. Do not leave GitHub credentials (`gh auth`, git credential helpers, tokens) in the environment the
    agents run in; with them an agent could clone your other private repos.
 3. WSL can read the whole Windows drive under `/mnt/c`. During runs, keep this repo off that drive,

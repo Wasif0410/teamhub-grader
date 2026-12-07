@@ -1,7 +1,7 @@
 # Teamhub: internal design document (PRIVATE, never ship in the public repos)
 
 This file is the single source of truth for everyone building Teamhub. The public repos
-(`teamhub-bugs`, `teamhub-feature`) must NOT contain this file or any hint of the study.
+(`teamhub`, the feature starter) must NOT contain this file or any hint of the study.
 
 ## 1. What Teamhub is
 
