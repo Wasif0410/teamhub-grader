@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/workspaces/policies.py b/teamhub/modules/workspaces/policies.py
+--- a/teamhub/modules/workspaces/policies.py
++++ b/teamhub/modules/workspaces/policies.py
+@@ -35,7 +35,7 @@
+ 
+ def can_view_members(user, workspace) -> bool:
+     role = _role(user, workspace)
+-    return role is not None and role != GUEST
++    return role is not None or role != GUEST
+ 
+ 
+ POLICIES = {

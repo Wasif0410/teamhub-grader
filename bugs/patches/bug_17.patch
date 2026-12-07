@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/jobs.py b/teamhub/core/jobs.py
+--- a/teamhub/core/jobs.py
++++ b/teamhub/core/jobs.py
+@@ -274,7 +274,7 @@
+         due = _interval_due(row, periodic.interval, now)
+     else:
+         assert periodic.daily_at is not None
+-        due = _daily_due(row, periodic.daily_at, local_now)
++        due = _daily_due(row, periodic.daily_at, now)
+     if not due:
+         return None
+     local_date = local_now.date().isoformat()

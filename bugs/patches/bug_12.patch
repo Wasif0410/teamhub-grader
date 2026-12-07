@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/timeutil.py b/teamhub/core/timeutil.py
+--- a/teamhub/core/timeutil.py
++++ b/teamhub/core/timeutil.py
+@@ -142,7 +142,7 @@
+ 
+ def end_of_day(day: date, tz_name: str) -> datetime:
+     """Aware UTC datetime of local midnight at the end of ``day`` (exclusive)."""
+-    return start_of_day(day + timedelta(days=1), tz_name)
++    return start_of_day(day, tz_name) + timedelta(days=1)
+ 
+ 
+ # --------------------------------------------------------------------------

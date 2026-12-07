@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/security.py b/teamhub/core/security.py
+--- a/teamhub/core/security.py
++++ b/teamhub/core/security.py
+@@ -221,7 +221,7 @@
+     if not target:
+         return False
+     parts = urlsplit(target)
+-    return not parts.scheme and not parts.netloc and target.startswith("/") and not target.startswith("//")
++    return not parts.scheme and not parts.netloc and target.startswith("/")
+ 
+ 
+ # --------------------------------------------------------------------------

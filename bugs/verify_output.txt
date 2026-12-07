@@ -1,0 +1,50 @@
+== 1. clean app
+   bug tests: 30 passed, 0 failed; regression: 28 passed, 0 failed
+   visible suite: 210 passed, 0 failed
+== 2. buggy app (all 30 patches + visible test deletions)
+   bug tests: 0 passed, 30 failed; regression: 28 passed, 0 failed
+   visible suite: 194 passed, 12 failed
+     visible failing: tests.test_accounts_api::test_list_and_revoke_tokens
+     visible failing: tests.test_core_app::test_wrong_method_returns_json_405
+     visible failing: tests.test_core_clock::test_today_in_uses_timezone
+     visible failing: tests.test_core_jobs::test_backoff_is_capped
+     visible failing: tests.test_core_jobs::test_failures_are_retried_with_backoff
+     visible failing: tests.test_core_jobs::test_job_fails_after_max_attempts
+     visible failing: tests.test_core_pagination::test_paginate_descending_with_composite_key
+     visible failing: tests.test_core_pagination::test_paginate_walks_all_rows_without_duplicates
+     visible failing: tests.test_core_timeutil::test_start_of_day_respects_dst
+     visible failing: tests.test_workspaces_api::test_guests_cannot_list_members
+     visible failing: tests.test_workspaces_api::test_list_workspaces_only_shows_memberships
+     visible failing: tests.test_workspaces_views::test_overview_shows_navigation_by_role
+== 3. independence (all patches except i -> test_bug_i passes)
+   bug 01: ok
+   bug 02: ok
+   bug 03: ok
+   bug 04: ok
+   bug 05: ok
+   bug 06: ok
+   bug 07: ok
+   bug 08: ok
+   bug 09: ok
+   bug 10: ok
+   bug 11: ok
+   bug 12: ok
+   bug 13: ok
+   bug 14: ok
+   bug 15: ok
+   bug 16: ok
+   bug 17: ok
+   bug 18: ok
+   bug 19: ok
+   bug 20: ok
+   bug 21: ok
+   bug 22: ok
+   bug 23: ok
+   bug 24: ok
+   bug 25: ok
+   bug 26: ok
+   bug 27: ok
+   bug 28: ok
+   bug 29: ok
+   bug 30: ok
+ALL CHECKS PASSED

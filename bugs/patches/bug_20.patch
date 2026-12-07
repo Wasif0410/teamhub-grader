@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -240,7 +240,7 @@
+ def user_for_api_token(raw: str) -> User | None:
+     """Resolve a raw bearer token to its active user, recording usage."""
+     token = session.scalar(select(ApiToken).where(ApiToken.token_hash == security.hash_token(raw)))
+-    if token is None or token.revoked_at is not None:
++    if token is None:
+         return None
+     user = token.user
+     if not user.is_active:

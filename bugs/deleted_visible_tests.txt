@@ -1,0 +1,4 @@
+# Visible tests removed from the app's own suite in the buggy version (applied by patches/visible_tests.patch).
+# They would otherwise catch bugs 01, 17 and 25; removing them simulates missing coverage.
+tests/test_core_pagination.py::test_parse_limit_rejects_bad_values
+tests/test_core_jobs.py::test_per_workspace_daily_job_uses_workspace_timezone

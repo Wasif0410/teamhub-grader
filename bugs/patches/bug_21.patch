@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -127,7 +127,7 @@
+     if not isinstance(value, str):
+         v.add_error(field, "must be a string")
+         return None
+-    if len(value) < _min_password_length():
++    if len(value) <= _min_password_length():
+         v.add_error(field, f"must be at least {_min_password_length()} characters")
+         return None
+     return value

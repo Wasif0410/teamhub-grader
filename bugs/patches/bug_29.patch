@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/timeutil.py b/teamhub/core/timeutil.py
+--- a/teamhub/core/timeutil.py
++++ b/teamhub/core/timeutil.py
+@@ -83,7 +83,7 @@
+     if text.endswith(("Z", "z")):
+         text = text[:-1] + "+00:00"
+     parsed = datetime.fromisoformat(text)
+-    return ensure_aware(parsed).astimezone(UTC)
++    return ensure_aware(parsed)
+ 
+ 
+ # --------------------------------------------------------------------------

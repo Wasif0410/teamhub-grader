@@ -1,0 +1,11 @@
+diff --git a/teamhub/modules/workspaces/service.py b/teamhub/modules/workspaces/service.py
+--- a/teamhub/modules/workspaces/service.py
++++ b/teamhub/modules/workspaces/service.py
+@@ -406,7 +406,6 @@
+     return select(Invitation).where(
+         Invitation.workspace_id == workspace_id,
+         Invitation.accepted_at.is_(None),
+-        Invitation.revoked_at.is_(None),
+         Invitation.expires_at > clock.now(),
+     )
+ 

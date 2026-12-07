@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/validation.py b/teamhub/core/validation.py
+--- a/teamhub/core/validation.py
++++ b/teamhub/core/validation.py
+@@ -58,7 +58,7 @@
+ 
+ def clean_text(value: str) -> str:
+     """NFC-normalize and strip surrounding whitespace."""
+-    return unicodedata.normalize("NFC", value).strip()
++    return unicodedata.normalize("NFD", value).strip()
+ 
+ 
+ class Validator:

@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/validation.py b/teamhub/core/validation.py
+--- a/teamhub/core/validation.py
++++ b/teamhub/core/validation.py
+@@ -23,7 +23,7 @@
+ from teamhub.core import timeutil
+ from teamhub.core.errors import ValidationError
+ 
+-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
++EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
+ EMAIL_MAX_LENGTH = 254
+ 
+ _MISSING = object()

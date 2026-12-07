@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/security.py b/teamhub/core/security.py
+--- a/teamhub/core/security.py
++++ b/teamhub/core/security.py
+@@ -136,7 +136,7 @@
+ def bearer_token() -> str | None:
+     header = request.headers.get("Authorization", "")
+     scheme, _, value = header.partition(" ")
+-    if scheme.lower() != "bearer" or not value.strip():
++    if scheme != "Bearer" or not value.strip():
+         return None
+     return value.strip()
+ 

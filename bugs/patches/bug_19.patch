@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -68,7 +68,7 @@
+ 
+ def normalize_handle(value: str) -> str:
+     """Lowercase, NFKC-normalized handle without a leading ``@``."""
+-    value = unicodedata.normalize("NFKC", value).strip().lstrip("@")
++    value = unicodedata.normalize("NFC", value).strip().lstrip("@")
+     return value.lower()
+ 
+ 

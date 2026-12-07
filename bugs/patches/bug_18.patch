@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/i18n.py b/teamhub/core/i18n.py
+--- a/teamhub/core/i18n.py
++++ b/teamhub/core/i18n.py
+@@ -42,7 +42,7 @@
+ 
+ def default_locale() -> str:
+     if has_app_context():
+-        configured = current_app.config.get("DEFAULT_LOCALE", DEFAULT_LOCALE)
++        configured = current_app.config.get("LOCALE", DEFAULT_LOCALE)
+         if is_supported(configured):
+             return configured
+     return DEFAULT_LOCALE

@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/jobs.py b/teamhub/core/jobs.py
+--- a/teamhub/core/jobs.py
++++ b/teamhub/core/jobs.py
+@@ -344,7 +344,7 @@
+         log.exception("job %s (%s) failed on attempt %s", job_id, job.name, job.attempts)
+         job = session.get(Job, job_id)
+         job.last_error = _describe(exc)
+-        if job.attempts >= job.max_attempts:
++        if job.attempts > job.max_attempts:
+             job.status = FAILED
+             job.finished_at = clock.now()
+         else:

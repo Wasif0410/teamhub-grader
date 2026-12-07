@@ -1,0 +1,11 @@
+diff --git a/teamhub/core/errors.py b/teamhub/core/errors.py
+--- a/teamhub/core/errors.py
++++ b/teamhub/core/errors.py
+@@ -89,7 +89,6 @@
+     401: "unauthorized",
+     403: "forbidden",
+     404: "not_found",
+-    405: "method_not_allowed",
+     409: "conflict",
+     413: "payload_too_large",
+     415: "unsupported_media_type",

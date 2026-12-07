@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/clock.py b/teamhub/core/clock.py
+--- a/teamhub/core/clock.py
++++ b/teamhub/core/clock.py
+@@ -60,7 +60,7 @@
+ 
+ def today_in(tz_name: str) -> date:
+     """Today's date in the given IANA timezone."""
+-    return timeutil.local_date(now(), tz_name)
++    return now().date()
+ 
+ 
+ def is_frozen() -> bool:

@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/pagination.py b/teamhub/core/pagination.py
+--- a/teamhub/core/pagination.py
++++ b/teamhub/core/pagination.py
+@@ -98,7 +98,7 @@
+         limit = int(value)
+     except (TypeError, ValueError):
+         raise ValidationError.for_field("limit", "must be an integer") from None
+-    if limit < 1:
++    if limit < 0:
+         raise ValidationError.for_field("limit", "must be at least 1")
+     return min(limit, maximum)
+ 

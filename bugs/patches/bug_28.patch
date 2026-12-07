@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/timeutil.py b/teamhub/core/timeutil.py
+--- a/teamhub/core/timeutil.py
++++ b/teamhub/core/timeutil.py
+@@ -159,7 +159,7 @@
+             return value
+         raise ValueError(f"invalid weekday: {value!r}")
+     if isinstance(value, str):
+-        key = value.strip().lower()[:3]
++        key = value.lower()[:3]
+         if key in WEEKDAYS:
+             return WEEKDAYS.index(key)
+         if key.isdigit():

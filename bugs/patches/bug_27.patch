@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/workspaces/service.py b/teamhub/modules/workspaces/service.py
+--- a/teamhub/modules/workspaces/service.py
++++ b/teamhub/modules/workspaces/service.py
+@@ -70,7 +70,7 @@
+ def get_workspace_for_user(user: User, workspace_id: int) -> Workspace:
+     """Load a workspace the user belongs to; anything else is ``NotFound``."""
+     workspace = get_workspace(workspace_id)
+-    if workspace is None or not is_member(user, workspace):
++    if workspace is None or (workspace.created_by_id != user.id and not is_member(user, workspace)):
+         raise NotFound("Workspace not found.")
+     return workspace
+ 

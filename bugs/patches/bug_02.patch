@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/pagination.py b/teamhub/core/pagination.py
+--- a/teamhub/core/pagination.py
++++ b/teamhub/core/pagination.py
+@@ -138,7 +138,7 @@
+     items = rows[:limit]
+     next_cursor = None
+     if has_more and items:
+-        last = items[-1]
++        last = rows[-1]
+         next_cursor = encode_cursor([getattr(last, k.attr) for k in keys])
+     return Page(items=items, next_cursor=next_cursor)
+ 

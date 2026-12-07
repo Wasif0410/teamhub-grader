@@ -1,0 +1,59 @@
+diff --git a/tests/test_core_jobs.py b/tests/test_core_jobs.py
+index eae84b6..739c500 100644
+--- a/tests/test_core_jobs.py
++++ b/tests/test_core_jobs.py
+@@ -5,8 +5,7 @@ from sqlalchemy import select
+ 
+ from teamhub.core import clock, jobs
+ from teamhub.core.db import session
+-from teamhub.core.jobs import Job, JobSchedule
+-from tests.factories import make_workspace
++from teamhub.core.jobs import Job
+ 
+ 
+ @pytest.fixture
+@@ -157,27 +156,6 @@ def test_daily_periodic_job_runs_once_per_day_after_its_time(ctx, frozen_clock):
+     assert ticks == ["2026-03-02", "2026-03-03"]
+ 
+ 
+-def test_per_workspace_daily_job_uses_workspace_timezone(ctx, frozen_clock):
+-    tokyo = make_workspace(name="Tokyo team", timezone="Asia/Tokyo")
+-    paris = make_workspace(name="Paris team", timezone="Europe/Paris")
+-    session.commit()
+-    ran = []
+-    jobs.register_periodic(
+-        "demo.digest",
+-        "daily@08:00",
+-        lambda payload: ran.append((payload["workspace_id"], payload["local_date"])),
+-        per_workspace_tz=True,
+-    )
+-    with clock.freeze("2026-03-02T23:30:00Z"):  # 08:30 in Tokyo on the 3rd, 00:30 in Paris
+-        jobs.run_due_jobs()
+-    assert ran == [(tokyo.id, "2026-03-03")]
+-    with clock.freeze("2026-03-03T07:05:00Z"):  # 08:05 in Paris
+-        jobs.run_due_jobs()
+-    assert ran == [(tokyo.id, "2026-03-03"), (paris.id, "2026-03-03")]
+-    scopes = set(session.scalars(select(JobSchedule.scope).where(JobSchedule.name == "demo.digest")))
+-    assert scopes == {f"workspace:{tokyo.id}", f"workspace:{paris.id}"}
+-
+-
+ def test_parse_every():
+     assert jobs.PeriodicJob.parse_every(timedelta(minutes=5)) == (timedelta(minutes=5), None)
+     interval, at = jobs.PeriodicJob.parse_every("daily@08:15")
+diff --git a/tests/test_core_pagination.py b/tests/test_core_pagination.py
+index a4dc144..50ec5d8 100644
+--- a/tests/test_core_pagination.py
++++ b/tests/test_core_pagination.py
+@@ -34,12 +34,6 @@ def test_parse_limit(raw, expected):
+     assert pagination.parse_limit(raw) == expected
+ 
+ 
+-@pytest.mark.parametrize("raw", ["0", "-3", "ten"])
+-def test_parse_limit_rejects_bad_values(raw):
+-    with pytest.raises(ValidationError):
+-        pagination.parse_limit(raw)
+-
+-
+ def test_paginate_walks_all_rows_without_duplicates(ctx):
+     created = [make_user(name=f"Pager {i}") for i in range(7)]
+     query = select(User).where(User.name.like("Pager %"))

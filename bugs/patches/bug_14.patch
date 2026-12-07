@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/timeutil.py b/teamhub/core/timeutil.py
+--- a/teamhub/core/timeutil.py
++++ b/teamhub/core/timeutil.py
+@@ -217,7 +217,7 @@
+         raise ValueError("at least one working day is required")
+     step = 1 if count >= 0 else -1
+     remaining = abs(count)
+-    current = day
++    current = next_working_day(day, allowed)
+     while remaining:
+         current += timedelta(days=step)
+         if current.weekday() in allowed:

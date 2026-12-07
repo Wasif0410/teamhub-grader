@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/jobs.py b/teamhub/core/jobs.py
+--- a/teamhub/core/jobs.py
++++ b/teamhub/core/jobs.py
+@@ -264,7 +264,7 @@
+ def _daily_due(row: JobSchedule | None, daily_at: time, local_now: datetime) -> bool:
+     if local_now.time() < daily_at:
+         return False
+-    return row is None or row.last_local_date != local_now.date().isoformat()
++    return row is None or row.last_scheduled_at.date() != local_now.date()
+ 
+ 
+ def _schedule_one(periodic: PeriodicJob, scope: str, tz_name: str, now: datetime, payload: dict) -> Job | None:

@@ -1,0 +1,14 @@
+diff --git a/teamhub/core/timeutil.py b/teamhub/core/timeutil.py
+--- a/teamhub/core/timeutil.py
++++ b/teamhub/core/timeutil.py
+@@ -240,9 +240,9 @@
+     count = full_weeks * len(allowed)
+     current = start + timedelta(days=full_weeks * 7)
+     for _ in range(extra):
+-        current += timedelta(days=1)
+         if current.weekday() in allowed:
+             count += 1
++        current += timedelta(days=1)
+     return count
+ 
+ 

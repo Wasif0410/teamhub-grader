@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/validation.py b/teamhub/core/validation.py
+--- a/teamhub/core/validation.py
++++ b/teamhub/core/validation.py
+@@ -121,7 +121,7 @@
+             return default
+         if min_length is not None and len(value) < min_length:
+             self.add_error(name, f"must be at least {min_length} characters")
+-        elif max_length is not None and len(value) > max_length:
++        elif max_length is not None and len(value) >= max_length:
+             self.add_error(name, f"must be at most {max_length} characters")
+         return value
+ 

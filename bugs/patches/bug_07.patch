@@ -1,0 +1,21 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -11,7 +11,7 @@
+ from teamhub.core import clock, i18n, security
+ from teamhub.core.db import session
+ from teamhub.core.errors import Conflict, NotFound, Unauthorized, ValidationError
+-from teamhub.core.validation import Validator, normalize_email
++from teamhub.core.validation import Validator
+ 
+ from .models import ApiToken, User
+ 
+@@ -47,7 +47,7 @@
+ 
+ 
+ def find_user_by_email(email: str) -> User | None:
+-    return session.scalar(select(User).where(User.email == normalize_email(email)))
++    return session.scalar(select(User).where(User.email == email.lower()))
+ 
+ 
+ def find_user_by_handle(handle: str) -> User | None:

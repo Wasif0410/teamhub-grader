@@ -1,0 +1,12 @@
+diff --git a/teamhub/core/jobs.py b/teamhub/core/jobs.py
+--- a/teamhub/core/jobs.py
++++ b/teamhub/core/jobs.py
+@@ -237,7 +237,7 @@
+     config = current_app.config
+     base = config.get("JOB_RETRY_BASE_SECONDS", 60)
+     ceiling = config.get("JOB_RETRY_MAX_SECONDS", 3600)
+-    return timedelta(seconds=min(base * 2 ** max(attempts - 1, 0), ceiling))
++    return timedelta(seconds=min(base * 2**attempts, ceiling))
+ 
+ 
+ # --------------------------------------------------------------------------

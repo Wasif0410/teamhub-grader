@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -75,7 +75,7 @@
+ def _handle_seed(name: str, email: str) -> str:
+     base = normalize_handle(name).replace(" ", ".")
+     base = _HANDLE_STRIP_RE.sub("", base.split(".")[0])
+-    if len(base) < HANDLE_MIN_LENGTH:
++    if len(base) <= HANDLE_MIN_LENGTH:
+         base = _HANDLE_STRIP_RE.sub("", normalize_handle(email.split("@")[0]))
+     if len(base) < HANDLE_MIN_LENGTH:
+         base = "user"

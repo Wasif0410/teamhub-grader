@@ -1,0 +1,12 @@
+diff --git a/teamhub/modules/accounts/service.py b/teamhub/modules/accounts/service.py
+--- a/teamhub/modules/accounts/service.py
++++ b/teamhub/modules/accounts/service.py
+@@ -276,7 +276,7 @@
+ 
+     if handle is not None:
+         handle = validate_handle(handle)
+-        if handle != user.handle and handle_taken(handle, exclude_user_id=user.id):
++        if handle_taken(handle):
+             raise Conflict("This handle is already taken.", details={"fields": {"handle": "is already taken"}})
+         changes["handle"] = handle
+ 
