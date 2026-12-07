@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("notifications.title") }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>{{ t("notifications.title") }}</h1>
+    {% if unread_notifications %}
+      <form method="post" action="{{ url_for('notifications.read_all') }}" class="inline-form">
+        {{ ui.csrf() }}
+        <button type="submit" class="btn btn-sm">{{ t("notifications.mark_all_read") }}</button>
+      </form>
+    {% endif %}
+  </header>
+  <section class="card">
+    {% if notifications %}
+      <ol class="activity">
+        {% for n in notifications %}
+          <li class="activity-item{% if not n.is_read %} is-unread{% endif %}">
+            <span class="avatar avatar-sm">{{ n.actor.initials if n.actor else "·" }}</span>
+            <form method="post" action="{{ url_for('notifications.open_notification', notification_id=n.id) }}" class="inline-form">
+              {{ ui.csrf() }}
+              <button type="submit" class="link-button">
+                {{ t("notifications.kinds." ~ n.kind, actor=n.actor.name if n.actor else "", task=n.task.key, title=n.task.title) }}
+              </button>
+            </form>
+            <span class="muted">{{ n.created_at|localtime(tz_name=current_user().timezone or "UTC") }}</span>
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="muted empty-inline">{{ t("notifications.empty") }}</p>
+    {% endif %}
+  </section>
+{% endblock %}

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="{{ current_locale() }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block title %}{% endblock %}{% if self.title() %} · {% endif %}Teamhub</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  {% set user = current_user() %}
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('workspaces.home') }}">
+      <span class="brand-mark" aria-hidden="true">T</span>
+      <span class="brand-name">Teamhub</span>
+    </a>
+
+    {% if user %}
+      <div class="switcher" data-switcher>
+        <button type="button" class="switcher-toggle" aria-haspopup="true" aria-expanded="false" data-switcher-toggle>
+          {% if current_workspace %}{{ current_workspace.name }}{% else %}{{ t("nav.choose_workspace") }}{% endif %}
+          <span class="caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="switcher-menu" role="menu" hidden data-switcher-menu>
+          {% for ws in user_workspaces %}
+            <a role="menuitem" href="{{ url_for('workspaces.overview', ws_id=ws.id) }}"
+               class="switcher-item{% if current_workspace and ws.id == current_workspace.id %} is-current{% endif %}">
+              <span class="avatar avatar-sm avatar-square">{{ ws.name[:1]|upper }}</span>
+              {{ ws.name }}
+            </a>
+          {% else %}
+            <p class="switcher-empty">{{ t("workspaces.none_yet") }}</p>
+          {% endfor %}
+          <div class="switcher-footer">
+            <a href="{{ url_for('workspaces.index') }}">{{ t("workspaces.all_and_new") }}</a>
+          </div>
+        </div>
+      </div>
+
+      <nav class="usermenu">
+        {% if unread_notifications is defined %}
+          <a class="usermenu-link" href="{{ url_for('notifications.index') }}">
+            {{ t("nav.notifications") }}{% if unread_notifications %} <span class="badge badge-danger">{{ unread_notifications }}</span>{% endif %}
+          </a>
+        {% endif %}
+        <a class="usermenu-link" href="{{ url_for('accounts.account') }}" title="{{ user.email }}">
+          <span class="avatar avatar-sm">{{ user.initials }}</span>
+          <span class="usermenu-name">{{ user.name }}</span>
+        </a>
+        <form method="post" action="{{ url_for('accounts.logout') }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn btn-ghost btn-sm">{{ t("auth.sign_out") }}</button>
+        </form>
+      </nav>
+    {% endif %}
+  </header>
+
+  <div class="layout{% if current_workspace %} has-sidebar{% endif %}">
+    {% if current_workspace %}
+      <aside class="sidebar">
+        <nav class="sidenav" aria-label="{{ t('nav.workspace') }}">
+          {% for entry in nav_entries %}
+            <a href="{{ entry.href }}"
+               class="sidenav-link{% if request.endpoint == entry.endpoint %} is-active{% endif %}">
+              <span class="sidenav-icon icon-{{ entry.icon }}" aria-hidden="true"></span>
+              {{ t(entry.label) }}
+            </a>
+          {% endfor %}
+        </nav>
+        {% if current_membership %}
+          <p class="sidebar-role">{{ t("roles.your_role") }}: <span class="badge badge-role-{{ current_membership.role }}">{{ t("roles." ~ current_membership.role) }}</span></p>
+        {% endif %}
+      </aside>
+    {% endif %}
+
+    <main class="content">
+      {% if workspace_trial and workspace_trial.active %}
+        <div class="banner banner-trial">
+          {{ t("plans.trial_banner", days=workspace_trial.days_left) }}
+          {% if current_membership and current_membership.role != "guest" %}
+            <a href="{{ url_for('plans.plan', ws_id=current_workspace.id) }}">{{ t("plans.see_plans") }}</a>
+          {% endif %}
+        </div>
+      {% endif %}
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flashes" role="status">
+            {% for category, message in messages %}
+              <div class="flash flash-{{ category }}" data-dismissable>
+                <span>{{ message }}</span>
+                <button type="button" class="flash-close" aria-label="{{ t('common.dismiss') }}" data-dismiss>×</button>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,36 @@
+{% extends "accounts/_auth_layout.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("invitation.title") }}{% endblock %}
+{% block auth_content %}
+  {% if invitation is none %}
+    <h1 class="auth-title">{{ t("invitation.not_found_title") }}</h1>
+    <p class="muted">{{ t("invitation.not_found_body") }}</p>
+  {% else %}
+    <p class="eyebrow">{{ t("invitation.eyebrow") }}</p>
+    <h1 class="auth-title">{{ invitation.workspace.name }}</h1>
+    <p class="muted">
+      {% if invitation.invited_by %}{{ t("invitation.invited_by", name=invitation.invited_by.name) }}{% endif %}
+      {{ t("invitation.as_role") }} {{ ui.role_badge(invitation.role) }}
+    </p>
+
+    {% if not pending %}
+      <div class="flash flash-error">{{ t("invitation.status_" ~ status) }}</div>
+    {% elif current_user() is none %}
+      <p>{{ t("invitation.sign_in_to_accept", email=invitation.email) }}</p>
+      <div class="stack">
+        <a class="btn btn-primary btn-block" href="{{ url_for('accounts.signup', next=request.path, email=invitation.email) }}">{{ t("auth.create_account") }}</a>
+        <a class="btn btn-block" href="{{ url_for('accounts.login', next=request.path) }}">{{ t("auth.sign_in") }}</a>
+      </div>
+    {% elif already_member %}
+      <p>{{ t("invitation.already_member") }}</p>
+      <a class="btn btn-primary btn-block" href="{{ url_for('workspaces.overview', ws_id=invitation.workspace_id) }}">{{ t("invitation.open_workspace") }}</a>
+    {% elif not email_matches %}
+      <div class="flash flash-error">{{ t("invitation.wrong_account", email=invitation.email) }}</div>
+    {% else %}
+      <form method="post" action="{{ url_for('workspaces.accept_invitation', token=token) }}">
+        {{ ui.csrf() }}
+        <button type="submit" class="btn btn-primary btn-block">{{ t("invitation.accept", name=invitation.workspace.name) }}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+{% endblock %}

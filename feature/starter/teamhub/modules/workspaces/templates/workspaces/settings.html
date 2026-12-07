@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("settings.title") }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>{{ t("settings.title") }}</h1>
+  </header>
+  {{ ui.settings_tabs("general", workspace) }}
+
+  <section class="card">
+    {{ ui.form_errors(errors) }}
+    <form method="post" action="{{ url_for('workspaces.settings', ws_id=workspace.id) }}" class="stack form-narrow">
+      {{ ui.csrf() }}
+      {{ ui.input("name", t("workspaces.name"), value=workspace.name, errors=errors, required=true) }}
+
+      {% set tz_options = [] %}
+      {% for tz in timezones %}{% set _ = tz_options.append((tz, tz)) %}{% endfor %}
+      {{ ui.select("timezone", t("settings.timezone"), tz_options, selected=settings.timezone, errors=errors) }}
+
+      {% set locale_options = [] %}
+      {% for code in locales %}{% set _ = locale_options.append((code, locale_names[code])) %}{% endfor %}
+      {{ ui.select("locale", t("settings.locale"), locale_options, selected=settings.locale, errors=errors) }}
+
+      <fieldset class="field{% if errors.get('working_days') %} has-error{% endif %}">
+        <legend>{{ t("settings.working_days") }}</legend>
+        <div class="checkbox-row">
+          {% for day in weekdays %}
+            <label class="checkbox-pill">
+              <input type="checkbox" name="working_days" value="{{ day }}"{% if day in settings.working_days %} checked{% endif %}>
+              <span>{{ t("weekdays." ~ day) }}</span>
+            </label>
+          {% endfor %}
+        </div>
+        <p class="field-help">{{ t("settings.working_days_help") }}</p>
+        {{ ui.field_error(errors, "working_days") }}
+      </fieldset>
+
+      {% set week_options = [] %}
+      {% for day in weekdays %}{% set _ = week_options.append((day, t("weekdays." ~ day))) %}{% endfor %}
+      {{ ui.select("week_start", t("settings.week_start"), week_options, selected=settings.week_start, errors=errors) }}
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{ t("common.save") }}</button>
+      </div>
+    </form>
+  </section>
+
+  {% if can("workspace.delete", workspace) %}
+    <section class="card card-danger">
+      <h2 class="card-title">{{ t("settings.danger_zone") }}</h2>
+      <p class="muted">{{ t("settings.delete_help") }}</p>
+      <form method="post" action="{{ url_for('workspaces.delete', ws_id=workspace.id) }}" class="inline-fields">
+        {{ ui.csrf() }}
+        <label class="sr-only" for="confirm_name">{{ t("settings.delete_type_name") }}</label>
+        <input id="confirm_name" name="confirm_name" type="text" placeholder="{{ workspace.name }}" autocomplete="off">
+        <button type="submit" class="btn btn-danger">{{ t("settings.delete_workspace") }}</button>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

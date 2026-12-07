@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% import "tasks/_macros.html" as tk %}
+{% block title %}{{ task.key }} {{ task.title }}{% endblock %}
+{% block content %}
+  <nav class="breadcrumbs">
+    <a href="{{ url_for('projects.index', ws_id=workspace.id) }}">{{ t("nav.projects") }}</a> /
+    <a href="{{ url_for('tasks.board', ws_id=workspace.id, project_id=project.id) }}">{{ project.name }}</a>
+  </nav>
+
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">{{ task.key }}</p>
+      <h1 class="task-title{% if task.is_done %} is-done{% endif %}">{{ task.title }}</h1>
+      <p class="task-badges">
+        {{ tk.status_badge(task.status) }} {{ tk.priority(task.priority) }} {{ tk.label_chips(task.labels) }}
+        {% if task.is_overdue(today) %}<span class="badge badge-danger">{{ t("tasks.overdue") }}</span>
+        {% elif due_soon %}<span class="badge badge-warning">{{ t("tasks.due_soon") }}</span>{% endif %}
+      </p>
+    </div>
+    <div class="page-actions">
+      {% if can_edit %}
+        <form method="post" action="{{ url_for('tasks.toggle_done', ws_id=workspace.id, task_id=task.id) }}" class="inline-form">
+          {{ ui.csrf() }}
+          <button type="submit" class="btn btn-sm{% if not task.is_done %} btn-primary{% endif %}">{{ t("tasks.reopen") if task.is_done else t("tasks.complete") }}</button>
+        </form>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if project.is_archived %}<div class="banner banner-archived">{{ t("projects.archived_banner") }}</div>{% endif %}
+
+  <div class="grid grid-sidebar">
+    <div>
+      <section class="card">
+        {% if can_edit %}
+          <div class="field">
+            <label for="title">{{ t("tasks.title") }}</label>
+            <input id="title" name="title" form="task-form" value="{{ task.title }}" required maxlength="200">
+          </div>
+          <div class="field">
+            <label for="description">{{ t("tasks.description") }}</label>
+            <textarea id="description" name="description" form="task-form" rows="6">{{ task.description }}</textarea>
+          </div>
+        {% elif task.description %}
+          <div class="prose">{{ task.description }}</div>
+        {% else %}
+          <p class="muted">{{ t("tasks.no_description") }}</p>
+        {% endif %}
+      </section>
+
+
+      {% if comments is not none %}{% include "comments/_thread.html" %}{% endif %}
+    </div>
+
+    <aside>
+      <section class="card">
+        <h2 class="card-title">{{ t("tasks.details") }}</h2>
+        <form id="task-form" method="post" action="{{ url_for('tasks.update', ws_id=workspace.id, task_id=task.id) }}" class="task-fields">
+          {{ ui.csrf() }}
+          <fieldset {% if not can_edit %}disabled{% endif %}>
+            {{ ui.select("status", t("tasks.status"), status_options, task.status) }}
+            {{ ui.select("priority", t("tasks.priority"), priority_options, task.priority) }}
+            {{ ui.select("assignee_id", t("tasks.assignee"), assignee_options, task.assignee_id, blank=t("tasks.unassigned")) }}
+            <div class="field-row">
+              {{ ui.input("start_date", t("tasks.start_date"), task.start_date.isoformat() if task.start_date else "", type="date") }}
+              {{ ui.input("due_date", t("tasks.due_date"), task.due_date.isoformat() if task.due_date else "", type="date") }}
+            </div>
+            {{ ui.input("estimate", t("tasks.estimate"), task.estimate if task.estimate is not none else "", type="number") }}
+            {% if labels %}
+              <fieldset class="field">
+                <legend>{{ t("tasks.labels") }}</legend>
+                <div class="checkbox-row">
+                  {% for label in labels %}
+                    <label class="checkbox-pill">
+                      <input type="checkbox" name="label_ids" value="{{ label.id }}"{% if label in task.labels %} checked{% endif %}>
+                      <span style="--label-color: {{ label.color }}">{{ label.name }}</span>
+                    </label>
+                  {% endfor %}
+                </div>
+              </fieldset>
+            {% endif %}
+          </fieldset>
+          {% if can_edit %}<button type="submit" class="btn btn-primary btn-block">{{ t("common.save") }}</button>{% endif %}
+        </form>
+        <dl class="meta-list">
+          <dt>{{ t("tasks.created_by") }}</dt><dd>{{ task.created_by.name if task.created_by else "–" }}</dd>
+          <dt>{{ t("common.created") }}</dt><dd>{{ task.created_at|localtime }}</dd>
+          {% if task.completed_at %}<dt>{{ t("tasks.completed_at") }}</dt><dd>{{ task.completed_at|localtime }}</dd>{% endif %}
+          <dt>{{ t("tasks.watchers") }}</dt><dd>{{ task.watcher_ids|length }}</dd>
+        </dl>
+      </section>
+
+      {% if can_delete %}
+        <form method="post" action="{{ url_for('tasks.delete', ws_id=workspace.id, task_id=task.id) }}" class="danger-link" data-confirm="{{ t('tasks.delete_confirm', task=task.key) }}">
+          {{ ui.csrf() }}
+          <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("tasks.delete") }}</button>
+        </form>
+      {% endif %}
+    </aside>
+  </div>
+{% endblock %}

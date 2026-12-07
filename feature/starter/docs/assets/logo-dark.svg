@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="718" height="128" viewBox="0 0 718 128" role="img" aria-labelledby="t">
+  <title id="t">Teamhub</title>
+  <g transform="translate(0 4) scale(3.75)">
+    <path d="M16 3.5 28 10v12L16 28.5 4 22V10Z" fill="#211e1b" stroke="#f4ebe0" stroke-width="0.9" stroke-linejoin="round"/>
+    <path d="M16 5.6 26.1 11 16 16.4 5.9 11Z" fill="#4f46e5"/>
+    <path d="M5.9 11 16 16.4v10L5.9 21Z" fill="#7c3aed"/>
+    <path d="M26.1 11 16 16.4v10l10.1-5.4Z" fill="#a78bfa"/>
+    <path d="M16 16.4v10M5.9 11 16 16.4 26.1 11" fill="none" stroke="#211e1b" stroke-width="1.4" stroke-linejoin="round"/>
+  </g>
+  <text x="140" y="88" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif" font-size="78" fill="#f4ebe0" letter-spacing="-1.5" textLength="224" lengthAdjust="spacingAndGlyphs">Teamhub</text>
+  <rect x="382" y="44" width="322" height="52" rx="12" fill="#211e1b" transform="translate(3 4)"/>
+  <rect x="382" y="44" width="322" height="52" rx="12" fill="#f9d6db" stroke="#211e1b" stroke-width="2.4"/>
+  <text x="399" y="80" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="800" font-size="30" fill="#852231" textLength="288" lengthAdjust="spacingAndGlyphs">example codebase</text>
+</svg>

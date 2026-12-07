@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} · {{ t("activity.title") }}{% endblock %}
+{% block content %}
+  <nav class="breadcrumbs">
+    <a href="{{ url_for('projects.index', ws_id=workspace.id) }}">{{ t("nav.projects") }}</a> /
+    <a href="{{ url_for('tasks.board', ws_id=workspace.id, project_id=project.id) }}">{{ project.name }}</a>
+  </nav>
+  <header class="page-header"><h1>{{ t("activity.title") }}</h1></header>
+  <section class="card">
+    {% if entries %}
+      <ol class="activity">
+        {% for entry in entries %}
+          <li class="activity-item">
+            <span class="avatar avatar-sm">{{ entry.actor.initials if entry.actor else "·" }}</span>
+            <span>
+              <strong>{{ entry.actor.name if entry.actor else t("activity.system") }}</strong>
+              {{ t("activity.events." ~ entry.event.replace(".", "_"), task=entry.data.get("key", ""), name=entry.data.get("name", "")) }}
+              <span class="muted">{{ entry.created_at|localtime }}</span>
+            </span>
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="muted empty-inline">{{ t("activity.empty") }}</p>
+    {% endif %}
+  </section>
+{% endblock %}

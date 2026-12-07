@@ -1,0 +1,71 @@
+{# Shared form helpers. Import with: {% import "_macros.html" as ui %} #}
+
+{% macro csrf() -%}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{%- endmacro %}
+
+{% macro field_error(errors, name) -%}
+  {% if errors and errors.get(name) %}<p class="field-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro input(name, label, value="", type="text", errors=none, required=false, autocomplete=none, help=none, placeholder=none) -%}
+  <div class="field{% if errors and errors.get(name) %} has-error{% endif %}">
+    <label for="{{ name }}">{{ label }}</label>
+    <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value or '' }}"
+           {%- if required %} required{% endif %}
+           {%- if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}
+           {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+           {%- if errors and errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+    {% if help %}<p class="field-help">{{ help }}</p>{% endif %}
+    {{ field_error(errors, name) }}
+  </div>
+{%- endmacro %}
+
+{% macro select(name, label, options, selected=none, errors=none, blank=none) -%}
+  <div class="field{% if errors and errors.get(name) %} has-error{% endif %}">
+    <label for="{{ name }}">{{ label }}</label>
+    <select id="{{ name }}" name="{{ name }}">
+      {% if blank is not none %}<option value="">{{ blank }}</option>{% endif %}
+      {% for value, text in options %}
+        <option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+    {{ field_error(errors, name) }}
+  </div>
+{%- endmacro %}
+
+{% macro form_errors(errors) -%}
+  {% if errors and errors.get("form") %}<div class="flash flash-error">{{ errors["form"] }}</div>{% endif %}
+{%- endmacro %}
+
+{% macro role_badge(role) -%}
+  <span class="badge badge-role-{{ role }}">{{ t("roles." ~ role) }}</span>
+{%- endmacro %}
+
+{% macro usage_bar(used, limit, label, display_used=none, display_limit=none) -%}
+  {% set pct = 0 if not limit else [((used / limit) * 100)|round|int, 100]|min %}
+  <div class="usage{% if limit and used > limit %} is-over{% elif limit and pct >= 80 %} is-near{% endif %}">
+    <div class="usage-head">
+      <span class="usage-label">{{ label }}</span>
+      <span class="usage-value">
+        {{ display_used if display_used is not none else used }} /
+        {% if limit is none %}{{ t("plans.unlimited") }}{% else %}{{ display_limit if display_limit is not none else limit }}{% endif %}
+      </span>
+    </div>
+    <div class="usage-track"><div class="usage-fill" style="width: {{ pct if limit else 4 }}%"></div></div>
+  </div>
+{%- endmacro %}
+
+{% macro settings_tabs(active, workspace) -%}
+  <nav class="tabs" aria-label="{{ t('nav.settings') }}">
+    {% if can("workspace.update", workspace) %}
+      <a class="tab{% if active == 'general' %} is-active{% endif %}" href="{{ url_for('workspaces.settings', ws_id=workspace.id) }}">{{ t("settings.general") }}</a>
+    {% endif %}
+    {% if can("workspace.view_members", workspace) %}
+      <a class="tab{% if active == 'members' %} is-active{% endif %}" href="{{ url_for('workspaces.members', ws_id=workspace.id) }}">{{ t("nav.members") }}</a>
+    {% endif %}
+    {% if can("plan.view", workspace) %}
+      <a class="tab{% if active == 'plan' %} is-active{% endif %}" href="{{ url_for('plans.plan', ws_id=workspace.id) }}">{{ t("nav.plan") }}</a>
+    {% endif %}
+  </nav>
+{%- endmacro %}

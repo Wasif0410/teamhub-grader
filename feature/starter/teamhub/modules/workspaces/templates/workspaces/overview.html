@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ workspace.name }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <div>
+      <h1>{{ workspace.name }}</h1>
+      <p class="muted">{{ t("overview.today", date=today.isoformat()) }} · {{ workspace.timezone }}</p>
+    </div>
+  </header>
+
+  <div class="stats">
+    {% if dashboard %}
+      <div class="stat">
+        <span class="stat-value">{{ dashboard.my_open_count }}</span>
+        <span class="stat-label">{{ t("overview.my_open_tasks") }}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-value">{{ dashboard.open_count }}</span>
+        <span class="stat-label">{{ t("overview.open_tasks") }}</span>
+      </div>
+      <div class="stat{% if dashboard.overdue_count %} stat-alert{% endif %}">
+        <span class="stat-value">{{ dashboard.overdue_count }}</span>
+        <span class="stat-label">{{ t("overview.overdue") }}</span>
+      </div>
+    {% endif %}
+    <div class="stat">
+      <span class="stat-value">{{ member_count }}</span>
+      <span class="stat-label">{{ t("overview.people") }}</span>
+    </div>
+    {% if workspace_trial %}
+      <div class="stat">
+        <span class="stat-value">{% if workspace_trial.active %}{{ workspace_trial.days_left }}{% else %}–{% endif %}</span>
+        <span class="stat-label">{{ t("overview.trial_days_left") }}</span>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if dashboard %}
+    {% import "tasks/_macros.html" as tk %}
+    <div class="grid grid-2">
+      <section class="card">
+        <h2 class="card-title">{{ t("overview.my_tasks") }}</h2>
+        {% if dashboard.my_tasks %}
+          <ul class="task-list">{% for task in dashboard.my_tasks %}{{ tk.task_row(task, dashboard.today) }}{% endfor %}</ul>
+        {% else %}
+          <p class="muted empty-inline">{{ t("overview.no_my_tasks") }}</p>
+        {% endif %}
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">{{ t("overview.due_soon") }}</h2>
+        <p class="field-help">{{ t("overview.due_soon_help", date=dashboard.due_soon_until.isoformat()) }}</p>
+        {% if dashboard.due_soon %}
+          <ul class="task-list">{% for task in dashboard.due_soon %}{{ tk.task_row(task, dashboard.today) }}{% endfor %}</ul>
+        {% else %}
+          <p class="muted empty-inline">{{ t("overview.nothing_due") }}</p>
+        {% endif %}
+      </section>
+    </div>
+
+    <section class="card">
+      <h2 class="card-title">{{ t("overview.recently_updated") }}</h2>
+      {% if dashboard.recently_updated %}
+        <ul class="task-list">
+          {% for task in dashboard.recently_updated %}{{ tk.task_row(task, dashboard.today) }}{% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted empty-inline">
+          {{ t("overview.no_tasks_yet") }}
+          <a href="{{ url_for('projects.index', ws_id=workspace.id) }}">{{ t("overview.go_to_projects") }}</a>
+        </p>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {% if members %}
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">{{ t("overview.team") }}</h2>
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('workspaces.members', ws_id=workspace.id) }}">{{ t("overview.manage_people") }}</a>
+      </div>
+      <ul class="people">
+        {% for m in members[:12] %}
+          <li class="person">
+            <span class="avatar">{{ m.user.initials }}</span>
+            <span class="person-body">
+              <span class="person-name">{{ m.user.name }}</span>
+              <span class="person-meta">@{{ m.user.handle }}</span>
+            </span>
+            {{ ui.role_badge(m.role) }}
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if current_membership.role != "owner" %}
+    <form method="post" action="{{ url_for('workspaces.leave', ws_id=workspace.id) }}" class="danger-link" data-confirm="{{ t('members.leave_confirm', name=workspace.name) }}">
+      {{ ui.csrf() }}
+      <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("members.leave") }}</button>
+    </form>
+  {% endif %}
+{% endblock %}

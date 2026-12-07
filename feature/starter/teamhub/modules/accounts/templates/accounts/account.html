@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("account.title") }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <div>
+      <h1>{{ t("account.title") }}</h1>
+      <p class="muted">{{ user.email }}</p>
+    </div>
+  </header>
+
+  <div class="grid grid-2">
+    <section class="card">
+      <h2 class="card-title">{{ t("account.profile") }}</h2>
+      {{ ui.form_errors(errors) }}
+      <form method="post" action="{{ url_for('accounts.account') }}" class="stack">
+        {{ ui.csrf() }}
+        {{ ui.input("name", t("auth.full_name"), value=user.name, errors=errors, required=true) }}
+        {{ ui.input("handle", t("account.handle"), value=user.handle, errors=errors, required=true, help=t("account.handle_help")) }}
+        {% set locale_options = [] %}
+        {% for code in locales %}{% set _ = locale_options.append((code, locale_names[code])) %}{% endfor %}
+        {{ ui.select("locale", t("account.language"), locale_options, selected=user.locale, errors=errors, blank=t("account.use_workspace_default")) }}
+        {% set tz_options = [] %}
+        {% for tz in timezones %}{% set _ = tz_options.append((tz, tz)) %}{% endfor %}
+        {{ ui.select("timezone", t("account.timezone"), tz_options, selected=user.timezone, errors=errors, blank=t("account.use_workspace_default")) }}
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ t("common.save") }}</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">{{ t("account.password") }}</h2>
+      {{ ui.form_errors(password_errors) }}
+      <form method="post" action="{{ url_for('accounts.change_password') }}" class="stack">
+        {{ ui.csrf() }}
+        {{ ui.input("current_password", t("account.current_password"), type="password", errors=password_errors, required=true, autocomplete="current-password") }}
+        {{ ui.input("new_password", t("account.new_password"), type="password", errors=password_errors, required=true, autocomplete="new-password", help=t("auth.password_help")) }}
+        <div class="form-actions">
+          <button type="submit" class="btn">{{ t("account.change_password") }}</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <section class="card" id="tokens">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">{{ t("account.api_tokens") }}</h2>
+        <p class="muted">{{ t("account.api_tokens_help") }}</p>
+      </div>
+    </div>
+
+    {% if new_token %}
+      <div class="secret-box">
+        <p><strong>{{ t("account.token_copy_now") }}</strong></p>
+        <div class="copy-row">
+          <code class="secret" id="new-token">{{ new_token }}</code>
+          <button type="button" class="btn btn-sm" data-copy="#new-token">{{ t("common.copy") }}</button>
+        </div>
+      </div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('accounts.create_token') }}" class="inline-fields">
+      {{ ui.csrf() }}
+      <label class="sr-only" for="token-name">{{ t("account.token_name") }}</label>
+      <input id="token-name" name="name" type="text" maxlength="80" placeholder="{{ t('account.token_name_placeholder') }}">
+      <button type="submit" class="btn">{{ t("account.create_token") }}</button>
+    </form>
+
+    {% if tokens %}
+      <table class="table">
+        <thead>
+          <tr>
+            <th>{{ t("account.token_name") }}</th>
+            <th>{{ t("account.token_prefix") }}</th>
+            <th>{{ t("common.created") }}</th>
+            <th>{{ t("account.token_last_used") }}</th>
+            <th class="col-actions"><span class="sr-only">{{ t("common.actions") }}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for token in tokens %}
+            <tr>
+              <td>{{ token.name }}</td>
+              <td><code>{{ token.prefix }}…</code></td>
+              <td>{{ token.created_at|localtime(user.timezone) }}</td>
+              <td>{% if token.last_used_at %}{{ token.last_used_at|localtime(user.timezone) }}{% else %}<span class="muted">{{ t("common.never") }}</span>{% endif %}</td>
+              <td class="col-actions">
+                <form method="post" action="{{ url_for('accounts.revoke_token', token_id=token.id) }}" data-confirm="{{ t('account.revoke_confirm') }}">
+                  {{ ui.csrf() }}
+                  <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("account.revoke") }}</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted empty-inline">{{ t("account.no_tokens") }}</p>
+    {% endif %}
+  </section>
+{% endblock %}

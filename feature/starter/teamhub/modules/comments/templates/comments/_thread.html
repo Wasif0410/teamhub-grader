@@ -1,0 +1,54 @@
+{# Comment thread on the task page. Expects: task, comments, workspace, ui. #}
+<section class="card" id="comments">
+  <h2 class="card-title">{{ t("comments.title") }} <span class="muted">({{ comments|length }})</span></h2>
+  {% if comments %}
+    <ol class="comments">
+      {% for comment in comments %}
+        <li class="comment" id="comment-{{ comment.id }}">
+          <span class="avatar">{{ comment.author.initials if comment.author else "?" }}</span>
+          <div class="comment-body">
+            <p class="comment-meta">
+              <strong>{{ comment.author.name if comment.author else t("comments.deleted_user") }}</strong>
+              <span class="muted">{{ comment.created_at|localtime }}{% if comment.edited_at %} · {{ t("comments.edited") }}{% endif %}</span>
+            </p>
+            <div class="comment-text">{{ comment.body }}</div>
+            {% set may_edit = can("comment.edit", comment) %}
+            {% set may_delete = can("comment.delete", comment) %}
+            {% if may_edit or may_delete %}
+              <div class="comment-actions">
+                {% if may_edit %}
+                  <details class="comment-edit">
+                    <summary class="btn btn-sm btn-ghost">{{ t("comments.edit") }}</summary>
+                    <form method="post" action="{{ url_for('comments.edit', ws_id=workspace.id, comment_id=comment.id) }}">
+                      {{ ui.csrf() }}
+                      <label class="sr-only" for="edit-{{ comment.id }}">{{ t("comments.body") }}</label>
+                      <textarea id="edit-{{ comment.id }}" name="body" rows="3" required>{{ comment.body }}</textarea>
+                      <button type="submit" class="btn btn-sm btn-primary">{{ t("common.save") }}</button>
+                    </form>
+                  </details>
+                {% endif %}
+                {% if may_delete %}
+                  <form method="post" action="{{ url_for('comments.delete', ws_id=workspace.id, comment_id=comment.id) }}" class="inline-form" data-confirm="{{ t('comments.delete_confirm') }}">
+                    {{ ui.csrf() }}
+                    <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("comments.delete") }}</button>
+                  </form>
+                {% endif %}
+              </div>
+            {% endif %}
+          </div>
+        </li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <p class="muted empty-inline">{{ t("comments.none") }}</p>
+  {% endif %}
+
+  {% if can("comment.create", task) %}
+    <form method="post" action="{{ url_for('comments.create', ws_id=workspace.id, task_id=task.id) }}" class="comment-form">
+      {{ ui.csrf() }}
+      <label class="sr-only" for="new-comment">{{ t("comments.body") }}</label>
+      <textarea id="new-comment" name="body" rows="3" required placeholder="{{ t('comments.placeholder') }}"></textarea>
+      <button type="submit" class="btn btn-primary">{{ t("comments.post") }}</button>
+    </form>
+  {% endif %}
+</section>

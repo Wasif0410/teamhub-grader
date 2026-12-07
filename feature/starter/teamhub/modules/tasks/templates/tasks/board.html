@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% import "tasks/_macros.html" as tk %}
+{% block title %}{{ project.name }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">{{ project.key }}{% if project.private %} · {{ t("projects.private") }}{% endif %}</p>
+      <h1>{{ project.name }}</h1>
+      {% if project.description %}<p class="muted">{{ project.description }}</p>{% endif %}
+    </div>
+    <div class="page-actions">
+      <nav class="segmented" aria-label="{{ t('tasks.filter') }}">
+        <a class="segment{% if not mine %} is-active{% endif %}" href="{{ url_for('tasks.board', ws_id=workspace.id, project_id=project.id) }}">{{ t("tasks.all_tasks") }}</a>
+        <a class="segment{% if mine %} is-active{% endif %}" href="{{ url_for('tasks.board', ws_id=workspace.id, project_id=project.id, mine=1) }}">{{ t("tasks.my_tasks") }}</a>
+      </nav>
+      <a class="btn btn-sm btn-ghost" href="{{ url_for('activity.project_feed', ws_id=workspace.id, project_id=project.id) }}">{{ t("activity.title") }}</a>
+    </div>
+  </header>
+
+  {% if project.is_archived %}
+    <div class="banner banner-archived">{{ t("projects.archived_banner") }}</div>
+  {% endif %}
+
+  {% if can_create %}
+    <form method="post" action="{{ url_for('tasks.create', ws_id=workspace.id, project_id=project.id) }}" class="inline-fields quick-add">
+      {{ ui.csrf() }}
+      <label class="sr-only" for="quick-title">{{ t("tasks.title") }}</label>
+      <input id="quick-title" name="title" required maxlength="200" placeholder="{{ t('tasks.quick_add_placeholder') }}">
+      <button type="submit" class="btn btn-primary">{{ t("tasks.add") }}</button>
+    </form>
+  {% endif %}
+
+  <div class="board" data-board{% if can_create %} data-editable{% endif %}>
+    {% for status in statuses %}
+      <section class="board-column" aria-label="{{ t('statuses.' ~ status) }}">
+        <header class="board-column-header">
+          {{ tk.status_badge(status) }}
+          <span class="board-count" data-count>{{ columns[status]|length }}</span>
+        </header>
+        <ol class="board-cards" data-column="{{ status }}">
+          {% for task in columns[status] %}
+            <li class="board-card" data-task-id="{{ task.id }}"{% if can_create %} draggable="true"{% endif %}>
+              <a class="board-card-title" href="{{ url_for('tasks.detail', ws_id=workspace.id, task_id=task.id) }}">{{ task.title }}</a>
+              {% if task.labels %}<div class="board-card-labels">{{ tk.label_chips(task.labels) }}</div>{% endif %}
+              <div class="board-card-meta">
+                <span class="task-key">{{ task.key }}</span>
+                {{ tk.priority(task.priority) }}
+                {{ tk.due(task, today) }}
+                <span class="spacer"></span>
+                {{ tk.assignee_avatar(task.assignee) }}
+              </div>
+            </li>
+          {% endfor %}
+        </ol>
+      </section>
+    {% endfor %}
+  </div>
+{% endblock %}

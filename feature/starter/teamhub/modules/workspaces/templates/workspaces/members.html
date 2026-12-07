@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("nav.members") }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>{{ t("members.title") }}</h1>
+  </header>
+  {{ ui.settings_tabs("members", workspace) }}
+
+  {% if can_manage %}
+    <section class="card">
+      <h2 class="card-title">{{ t("members.invite_title") }}</h2>
+      <form method="post" action="{{ url_for('workspaces.invite', ws_id=workspace.id) }}" class="inline-fields">
+        {{ ui.csrf() }}
+        <label class="sr-only" for="invite-email">{{ t("members.email") }}</label>
+        <input id="invite-email" name="email" type="email" required placeholder="{{ t('members.email_placeholder') }}">
+        <label class="sr-only" for="invite-role">{{ t("members.role") }}</label>
+        <select id="invite-role" name="role">
+          {% for role in roles %}
+            {% if role != "admin" or is_owner %}
+              <option value="{{ role }}"{% if role == "member" %} selected{% endif %}>{{ t("roles." ~ role) }}</option>
+            {% endif %}
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary">{{ t("members.send_invite") }}</button>
+      </form>
+      <p class="field-help">{{ t("members.invite_help") }}</p>
+
+      {% if new_invite %}
+        <div class="secret-box">
+          <p>{{ t("members.share_link", email=new_invite.email) }}</p>
+          <div class="copy-row">
+            <code class="secret" id="invite-url">{{ new_invite.url }}</code>
+            <button type="button" class="btn btn-sm" data-copy="#invite-url">{{ t("common.copy") }}</button>
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <h2 class="card-title">{{ t("members.people", count=members|length) }}</h2>
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{ t("members.name") }}</th>
+          <th>{{ t("members.email") }}</th>
+          <th>{{ t("members.role") }}</th>
+          <th>{{ t("members.joined_column") }}</th>
+          {% if can_manage %}<th class="col-actions"><span class="sr-only">{{ t("common.actions") }}</span></th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in members %}
+          {% set editable = can_manage and m.role != "owner" and m.user_id != current_user().id and (is_owner or m.role != "admin") %}
+          <tr>
+            <td>
+              <span class="person-inline">
+                <span class="avatar avatar-sm">{{ m.user.initials }}</span>
+                <span>{{ m.user.name }} <span class="muted">@{{ m.user.handle }}</span></span>
+              </span>
+            </td>
+            <td>{{ m.user.email }}</td>
+            <td>
+              {% if editable %}
+                <form method="post" action="{{ url_for('workspaces.change_role', ws_id=workspace.id, user_id=m.user_id) }}" class="inline-form" data-autosubmit>
+                  {{ ui.csrf() }}
+                  <select name="role" aria-label="{{ t('members.role') }}">
+                    {% for role in roles %}
+                      {% if role != "admin" or is_owner %}
+                        <option value="{{ role }}"{% if role == m.role %} selected{% endif %}>{{ t("roles." ~ role) }}</option>
+                      {% endif %}
+                    {% endfor %}
+                  </select>
+                  <noscript><button type="submit" class="btn btn-sm">{{ t("common.save") }}</button></noscript>
+                </form>
+              {% else %}
+                {{ ui.role_badge(m.role) }}
+              {% endif %}
+            </td>
+            <td class="nowrap">{{ m.created_at|localtime(fmt="%Y-%m-%d") }}</td>
+            {% if can_manage %}
+              <td class="col-actions">
+                {% if editable %}
+                  <form method="post" action="{{ url_for('workspaces.remove_member', ws_id=workspace.id, user_id=m.user_id) }}" class="inline-form" data-confirm="{{ t('members.remove_confirm', name=m.user.name) }}">
+                    {{ ui.csrf() }}
+                    <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("members.remove") }}</button>
+                  </form>
+                {% endif %}
+                {% if is_owner and m.role != "owner" %}
+                  <form method="post" action="{{ url_for('workspaces.transfer', ws_id=workspace.id) }}" class="inline-form" data-confirm="{{ t('members.transfer_confirm', name=m.user.name) }}">
+                    {{ ui.csrf() }}
+                    <input type="hidden" name="user_id" value="{{ m.user_id }}">
+                    <button type="submit" class="btn btn-sm btn-ghost">{{ t("members.make_owner") }}</button>
+                  </form>
+                {% endif %}
+              </td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  {% if can_manage %}
+    <section class="card">
+      <h2 class="card-title">{{ t("members.pending_invitations") }}</h2>
+      {% if invitations %}
+        <table class="table">
+          <thead>
+            <tr>
+              <th>{{ t("members.email") }}</th>
+              <th>{{ t("members.role") }}</th>
+              <th>{{ t("members.invited_by") }}</th>
+              <th>{{ t("members.expires") }}</th>
+              <th class="col-actions"><span class="sr-only">{{ t("common.actions") }}</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for inv in invitations %}
+              <tr>
+                <td>{{ inv.email }}</td>
+                <td>{{ ui.role_badge(inv.role) }}</td>
+                <td>{{ inv.invited_by.name if inv.invited_by else "–" }}</td>
+                <td>{{ inv.expires_at|localtime }}</td>
+                <td class="col-actions">
+                  <form method="post" action="{{ url_for('workspaces.revoke_invitation', ws_id=workspace.id, invitation_id=inv.id) }}" class="inline-form">
+                    {{ ui.csrf() }}
+                    <button type="submit" class="btn btn-sm btn-danger-ghost">{{ t("members.revoke") }}</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p class="muted empty-inline">{{ t("members.no_invitations") }}</p>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endblock %}

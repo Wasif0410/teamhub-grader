@@ -1,0 +1,23 @@
+{% extends "accounts/_auth_layout.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("auth.sign_up") }}{% endblock %}
+{% block auth_content %}
+  <h1 class="auth-title">{{ t("auth.sign_up_title") }}</h1>
+  <p class="muted auth-subtitle">{{ t("auth.sign_up_subtitle") }}</p>
+  {{ ui.form_errors(errors) }}
+  <form method="post" action="{{ url_for('accounts.signup') }}" class="stack">
+    {{ ui.csrf() }}
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <input type="hidden" name="timezone" value="{{ values.get('timezone', '') }}" data-detect-timezone>
+    {{ ui.input("name", t("auth.full_name"), value=values.get("name"), errors=errors, required=true, autocomplete="name") }}
+    {{ ui.input("email", t("auth.email"), value=values.get("email"), type="email", errors=errors, required=true, autocomplete="email") }}
+    {{ ui.input("password", t("auth.password"), type="password", errors=errors, required=true, autocomplete="new-password", help=t("auth.password_help")) }}
+    <button type="submit" class="btn btn-primary btn-block">{{ t("auth.create_account") }}</button>
+  </form>
+{% endblock %}
+{% block auth_footer %}
+  <p class="auth-switch">
+    {{ t("auth.have_account") }}
+    <a href="{{ url_for('accounts.login', next=next or none) }}">{{ t("auth.sign_in") }}</a>
+  </p>
+{% endblock %}

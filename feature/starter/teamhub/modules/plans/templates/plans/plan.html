@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ t("nav.plan") }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>{{ t("plans.title") }}</h1>
+  </header>
+  {{ ui.settings_tabs("plan", workspace) }}
+
+  {% set trial = overview.trial %}
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <p class="eyebrow">{{ t("plans.current_plan") }}</p>
+        <h2 class="plan-name">{{ overview.plan.name }}</h2>
+        {% if trial.active %}
+          <p class="muted">{{ t("plans.trial_status", plan=overview.plan.name, days=trial.days_left) }}
+            {{ t("plans.trial_then", plan=overview.base_plan|capitalize) }}</p>
+        {% elif trial.ended_at %}
+          <p class="muted">{{ t("plans.trial_ended") }}</p>
+        {% endif %}
+      </div>
+    </div>
+
+    {% set usage = overview.usage %}
+    <div class="usage-grid">
+      {{ ui.usage_bar(usage.members.used, usage.members.limit, t("plans.usage_seats")) }}
+      {{ ui.usage_bar(usage.guests.used, usage.guests.limit, t("plans.usage_guests")) }}
+      {{ ui.usage_bar(usage.projects.used, usage.projects.limit, t("plans.usage_projects")) }}
+      {{ ui.usage_bar(usage.storage.used, usage.storage.limit, t("plans.usage_storage"),
+                      display_used=format_bytes(usage.storage.used) if usage.storage.used else "0 B",
+                      display_limit=format_bytes(usage.storage.limit)) }}
+    </div>
+    <p class="field-help">{{ t("plans.seat_rules") }}</p>
+  </section>
+
+  <section class="plan-cards">
+    {% for plan in plans %}
+      {% set is_current = plan.code == overview.base_plan and not trial.active %}
+      <article class="card plan-card{% if is_current %} is-current{% endif %}">
+        <h3 class="plan-card-title">{{ plan.name }}</h3>
+        <ul class="plan-features">
+          <li>{% if plan.max_projects is none %}{{ t("plans.unlimited_projects") }}{% else %}{{ t("plans.n_projects", n=plan.max_projects) }}{% endif %}</li>
+          <li>{{ t("plans.n_members", n=plan.max_members) }}</li>
+          <li>{{ t("plans.storage", size=format_bytes(plan.storage_bytes)) }}</li>
+          <li>{% if plan.guests_per_seat %}{{ t("plans.guests_per_seat", n=plan.guests_per_seat) }}{% else %}{{ t("plans.unlimited_guests") }}{% endif %}</li>
+        </ul>
+        {% if is_current %}
+          <span class="badge badge-success">{{ t("plans.current") }}</span>
+        {% elif can_change %}
+          <form method="post" action="{{ url_for('plans.change', ws_id=workspace.id) }}" data-confirm="{{ t('plans.change_confirm', plan=plan.name) }}">
+            {{ ui.csrf() }}
+            <input type="hidden" name="plan" value="{{ plan.code }}">
+            <button type="submit" class="btn btn-block{% if plan.code == 'team' %} btn-primary{% endif %}">{{ t("plans.switch_to", plan=plan.name) }}</button>
+          </form>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </section>
+  {% if not can_change %}<p class="muted">{{ t("plans.owner_only") }}</p>{% endif %}
+{% endblock %}

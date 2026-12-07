@@ -1,0 +1,37 @@
+{# Task display helpers. Import with: {% import "tasks/_macros.html" as tk %} #}
+
+{% macro priority(value) -%}
+  {% if value and value != "none" %}<span class="priority priority-{{ value }}">{{ t("priorities." ~ value) }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro status_badge(value) -%}
+  <span class="status status-{{ value }}">{{ t("statuses." ~ value) }}</span>
+{%- endmacro %}
+
+{% macro label_chips(labels) -%}
+  {% for label in labels %}<span class="label-chip" style="--label-color: {{ label.color }}">{{ label.name }}</span>{% endfor %}
+{%- endmacro %}
+
+{% macro due(task, today) -%}
+  {% if task.due_date %}
+    <span class="due{% if task.is_overdue(today) %} is-overdue{% endif %}" title="{{ t('tasks.due_date') }}">{{ task.due_date.isoformat() }}</span>
+  {% endif %}
+{%- endmacro %}
+
+{% macro assignee_avatar(user) -%}
+  {% if user %}<span class="avatar avatar-sm" title="{{ user.name }}">{{ user.initials }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro task_row(task, today, show_project=true) -%}
+  {% set href = url_for("tasks.detail", ws_id=task.workspace_id, task_id=task.id) %}
+  <li class="task-row{% if task.is_done %} is-done{% endif %}">
+    <a class="task-key" href="{{ href }}">{{ task.key }}</a>
+    <a class="task-row-title" href="{{ href }}">{{ task.title }}</a>
+    <span class="task-row-meta">
+      {% if show_project %}<span class="muted">{{ task.project.name }}</span>{% endif %}
+      {{ priority(task.priority) }}
+      {{ due(task, today) }}
+      {{ assignee_avatar(task.assignee) }}
+    </span>
+  </li>
+{%- endmacro %}
