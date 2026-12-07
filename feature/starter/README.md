@@ -1,17 +1,16 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img alt="Teamhub" src="docs/assets/logo-light.svg" width="420">
+    <img alt="Teamhub" src="docs/assets/logo-light.svg" width="300">
   </picture>
 </p>
 
-<h3 align="center">A Jira-style project tracker for small teams, built as an example SaaS codebase.</h3>
+<h3 align="center">Plan projects, track tasks and keep your team in sync.</h3>
 
 <p align="center">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-4f46e5">
   <img alt="Flask 3" src="https://img.shields.io/badge/flask-3-4f46e5">
   <img alt="SQLite" src="https://img.shields.io/badge/database-SQLite-4f46e5">
-  <img alt="Example codebase" src="https://img.shields.io/badge/purpose-example%20codebase-7c3aed">
 </p>
 
 <p align="center">
@@ -24,11 +23,6 @@
 <p align="center">
   <img alt="The project board: tasks in To do, In progress, In review and Done columns, each card showing labels, priority, due date and assignee" src="docs/assets/board.jpg" width="900">
 </p>
-
-> [!NOTE]
-> Teamhub is an **example codebase** used for engineering exercises. It is a complete, working
-> product, but it is not a hosted service and everything runs locally: no email, payments or
-> outside services.
 
 **Teamhub** lets a team plan and track its work. Each company gets its own **workspace** with
 members and roles; inside it people create projects, move tasks across a board, comment and get

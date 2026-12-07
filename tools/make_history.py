@@ -144,7 +144,10 @@ def main():
     files = source_files()
     remaining = set(files)
     if DEST.exists():
-        shutil.rmtree(DEST)
+        def _force(func, path, _exc):
+            os.chmod(path, 0o700)
+            func(path)
+        shutil.rmtree(DEST, onexc=_force)
     DEST.mkdir(parents=True)
     git("init", "-q", "-b", "main")
     git("config", "core.autocrlf", "false")
