@@ -1,0 +1,966 @@
+diff --git a/docs/api.md b/docs/api.md
+index c7a6662..65754fa 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -563,6 +563,7 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
+   "created_by": { ...user... }, "labels": [{"id": 2, "name": "bug", "color": "#c4320a"}],
+   "due_date": "2026-03-06", "start_date": null, "estimate": 3, "position": 2048.0,
+   "overdue": false, "watcher_ids": [1, 7], "completed_at": null,
++  "recurrence": null, "recurrence_series_id": null, "next_occurrence_id": null,
+   "created_at": "2026-03-02T09:00:00Z", "updated_at": "2026-03-02T09:00:00Z"
+ }
+ ```
+@@ -573,6 +574,10 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
+ - Task numbers are sequential per project and never reused.
+ - `overdue` is evaluated in the workspace timezone.
+ - The creator and every assignee automatically watch the task.
++- `recurrence` is the task's [recurrence rule](#recurring-tasks) or `null`;
++  `recurrence_series_id` is set when a task gets a rule and shared by every
++  occurrence of the series (`null` for tasks that never had a rule);
++  `next_occurrence_id` is the task created when this one was completed.
+ 
+ Members and guests create and edit tasks in projects they can see; viewers
+ are read-only. Admins delete any task, others only tasks they created.
+@@ -616,6 +621,7 @@ Invalid values are `422` on the parameter name.
+ | `start_date`  | date            | no       | Not after `due_date`               |
+ | `estimate`    | integer         | no       | Points, 0-1000                     |
+ | `label_ids`   | list of integers| no       | Labels of the same workspace       |
++| `recurrence`  | object or null  | no       | See [Recurring tasks](#recurring-tasks); needs `due_date` |
+ 
+ `201`. Event: `task.created` (`project_id`, `key`, `title`, `description`,
+ `assignee_id`, `due_date`, `priority`, `status`, `label_ids`, `parent_id`
+@@ -650,6 +656,41 @@ are floats with gaps; crowded columns are renumbered automatically.
+ 
+ Start or stop watching. Anyone who can see the task. Returns the task.
+ 
++### Recurring tasks
++
++`recurrence` on create or update sets a rule; `null` stops the task repeating:
++
++```json
++{"frequency": "weekly", "interval": 2, "weekdays": [0, 3], "workdays_only": false, "ends_on": "2026-12-31"}
++```
++
++| Field           | Notes                                                                 |
++|-----------------|-----------------------------------------------------------------------|
++| `frequency`     | Required: `daily`, `weekly` or `monthly`                              |
++| `interval`      | Every N days/weeks/months, 1-365, default 1                           |
++| `weekdays`      | Weekly only, `0` (Monday) to `6`; defaults to the due date's weekday  |
++| `workdays_only` | Daily only: count the workspace's working days only                   |
++| `ends_on`       | Last date an occurrence may be due on; not before the due date        |
++
++Responses always carry all five fields. Errors are `422` on `recurrence` or
++`recurrence.<field>`. A recurring task must have a due date.
++
++When a recurring task enters `done` (update, complete or reorder), its next
++occurrence is created with the same project, title, description, priority,
++assignee, labels, estimate and rule, in `todo`. The due date follows the rule
++from the previous due date (not the completion date). Monthly rules keep their
++day of the month and clamp to short months (Jan 31, Feb 28, Mar 31). A series
++that fell behind skips to the first scheduled date that is not before today
++(workspace timezone). Nothing is created past `ends_on`, and completing a
++task again after reopening it does not create another occurrence. The new
++task publishes the usual `task.created` / `task.assigned` events. Open tasks
++are never repeated automatically when their due date passes.
++
++### `GET /tasks/<id>/occurrences`
++
++Every task of the task's series, oldest first, paginated (just the task itself
++if it never repeated). Anyone who can see the task.
++
+ ## Labels
+ 
+ Labels belong to the workspace: `{"id", "name", "color", "workspace_id", "created_at"}`.
+diff --git a/teamhub/modules/tasks/__init__.py b/teamhub/modules/tasks/__init__.py
+index 9a8369c..a3d61c3 100644
+--- a/teamhub/modules/tasks/__init__.py
++++ b/teamhub/modules/tasks/__init__.py
+@@ -8,12 +8,14 @@ from .api import bp as api_bp
+ from .handlers import subscribe_handlers
+ from .migrations import MIGRATIONS
+ from .policies import register_policies
++from .recurrence import describe as describe_recurrence
+ from .views import bp as views_bp
+ 
+ 
+ def register(app: Flask) -> None:
+     register_policies()
+     subscribe_handlers()
++    app.jinja_env.filters["recurrence"] = describe_recurrence
+ 
+ 
+ MODULE = ModuleSpec(
+diff --git a/teamhub/modules/tasks/api.py b/teamhub/modules/tasks/api.py
+index 53300d3..3db7dbd 100644
+--- a/teamhub/modules/tasks/api.py
++++ b/teamhub/modules/tasks/api.py
+@@ -2,7 +2,7 @@
+ 
+ from flask import Blueprint, request
+ 
+-from teamhub.core.pagination import paginate_request
++from teamhub.core.pagination import SortKey, paginate_request
+ from teamhub.core.security import api_auth_required, current_user
+ from teamhub.core.validation import json_body
+ from teamhub.modules.projects import service as projects
+@@ -89,6 +89,13 @@ def reopen_task(task_id: int):
+     return serializers.task(service.reopen_task(current_user(), _load(task_id)))
+ 
+ 
++@bp.get("/tasks/<int:task_id>/occurrences")
++@api_auth_required
++def list_occurrences(task_id: int):
++    query = service.occurrences_query(current_user(), _load(task_id))
++    return _list_response(query, [SortKey(Task.id, "id")], False)
++
++
+ @bp.post("/tasks/<int:task_id>/reorder")
+ @api_auth_required
+ def reorder_task(task_id: int):
+diff --git a/teamhub/modules/tasks/migrations.py b/teamhub/modules/tasks/migrations.py
+index 20274bf..435a64f 100644
+--- a/teamhub/modules/tasks/migrations.py
++++ b/teamhub/modules/tasks/migrations.py
+@@ -81,4 +81,17 @@ MIGRATIONS = [
+             """
+         ),
+     ),
++    Migration(
++        id="tasks_0005_recurrence",
++        description="Recurring tasks: rule, series and the link to the next occurrence",
++        up=sql(
++            """
++            ALTER TABLE tasks ADD COLUMN recurrence JSON;
++            ALTER TABLE tasks ADD COLUMN recurrence_anchor_day INTEGER;
++            ALTER TABLE tasks ADD COLUMN recurrence_series_id INTEGER;
++            ALTER TABLE tasks ADD COLUMN next_occurrence_id INTEGER REFERENCES tasks (id) ON DELETE SET NULL;
++            CREATE INDEX ix_tasks_recurrence_series_id ON tasks (recurrence_series_id)
++            """
++        ),
++    ),
+ ]
+diff --git a/teamhub/modules/tasks/models.py b/teamhub/modules/tasks/models.py
+index 3b20c98..16bbe99 100644
+--- a/teamhub/modules/tasks/models.py
++++ b/teamhub/modules/tasks/models.py
+@@ -1,8 +1,9 @@
+ """Task models: tasks, workspace labels and task watchers."""
+ 
+ from datetime import date, datetime
++from typing import Any
+ 
+-from sqlalchemy import Column, Date, Float, ForeignKey, Index, String, Table, Text, UniqueConstraint
++from sqlalchemy import JSON, Column, Date, Float, ForeignKey, Index, String, Table, Text, UniqueConstraint
+ from sqlalchemy.orm import Mapped, mapped_column, relationship
+ 
+ from teamhub.core import clock
+@@ -66,6 +67,13 @@ class Task(Base):
+     estimate: Mapped[int | None]
+     position: Mapped[float] = mapped_column(Float, default=0.0)
+     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
++    # Recurrence: the normalized rule (see ``recurrence.py``), the day of month
++    # monthly rules aim for, the series every occurrence belongs to (the id of
++    # its first task) and, once completed, the occurrence created from it.
++    recurrence: Mapped[dict[str, Any] | None] = mapped_column(JSON)
++    recurrence_anchor_day: Mapped[int | None]
++    recurrence_series_id: Mapped[int | None] = mapped_column(index=True)
++    next_occurrence_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
+     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=clock.now)
+     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=clock.now, onupdate=clock.now)
+ 
+@@ -82,6 +90,10 @@ class Task(Base):
+         """Human-readable key such as ``WEB-42``."""
+         return f"{self.project.key}-{self.number}"
+ 
++    @property
++    def is_recurring(self) -> bool:
++        return self.recurrence is not None
++
+     @property
+     def is_done(self) -> bool:
+         return self.status == DONE
+diff --git a/teamhub/modules/tasks/recurrence.py b/teamhub/modules/tasks/recurrence.py
+new file mode 100644
+index 0000000..8439f32
+--- /dev/null
++++ b/teamhub/modules/tasks/recurrence.py
+@@ -0,0 +1,189 @@
++"""Recurrence rules for repeating tasks.
++
++A rule is stored on the task in normalized form::
++
++    {"frequency": "weekly", "interval": 2, "weekdays": [0, 3],
++     "workdays_only": false, "ends_on": "2026-12-31"}
++
++* ``daily``: every ``interval`` days; with ``workdays_only`` the interval
++  counts the workspace's working days only.
++* ``weekly``: on each of ``weekdays`` (0 = Monday) every ``interval`` weeks.
++  Without weekdays the rule repeats on the weekday of the due date.
++* ``monthly``: every ``interval`` months on the anchor day of the month (the
++  day of the due date when the rule was set), clamped to the month's length.
++
++Occurrences are scheduled from the previous due date, never from the
++completion date. A series that fell behind catches up: the next due date is
++the first scheduled date that is not before today (workspace timezone).
++"""
++
++import calendar
++from collections.abc import Iterable, Mapping
++from datetime import date, timedelta
++from typing import Any
++
++from teamhub.core import i18n, timeutil
++from teamhub.core.validation import Validator
++
++DAILY = "daily"
++WEEKLY = "weekly"
++MONTHLY = "monthly"
++FREQUENCIES = (DAILY, WEEKLY, MONTHLY)
++RULE_FIELDS = ("frequency", "interval", "weekdays", "workdays_only", "ends_on")
++MAX_INTERVAL = 365
++FIELD = "recurrence"
++
++
++def parse(raw: Any) -> tuple[dict[str, Any] | None, dict[str, str]]:
++    """Validate a rule from a request; returns ``(rule, errors)``.
++
++    The rule still has to be completed against the due date with
++    ``normalize``. ``None`` (no recurrence) is a valid value.
++    """
++    if raw is None:
++        return None, {}
++    if not isinstance(raw, Mapping):
++        return None, {FIELD: "must be an object or null"}
++    v = Validator(raw)
++    v.reject_unknown(RULE_FIELDS)
++    frequency = v.choice("frequency", FREQUENCIES, required=True)
++    interval = v.integer("interval", default=1, min_value=1, max_value=MAX_INTERVAL)
++    weekdays = _weekdays(v)
++    workdays_only = v.boolean("workdays_only", default=False)
++    ends_on = v.date("ends_on")
++    if weekdays and frequency in (DAILY, MONTHLY):
++        v.add_error("weekdays", "is only allowed for weekly recurrence")
++    if workdays_only and frequency in (WEEKLY, MONTHLY):
++        v.add_error("workdays_only", "is only allowed for daily recurrence")
++    if v.errors:
++        return None, {f"{FIELD}.{name}": message for name, message in v.errors.items()}
++    rule = {
++        "frequency": frequency,
++        "interval": interval,
++        "weekdays": weekdays or [],
++        "workdays_only": bool(workdays_only),
++        "ends_on": ends_on,
++    }
++    return rule, {}
++
++
++def _weekdays(v: Validator) -> list[int]:
++    value = v.data.get("weekdays")
++    if value is None:
++        return []
++    if not isinstance(value, list) or not all(isinstance(d, int) and not isinstance(d, bool) for d in value):
++        v.add_error("weekdays", "must be a list of weekday numbers (0 = Monday ... 6 = Sunday)")
++        return []
++    if any(d < 0 or d > 6 for d in value):
++        v.add_error("weekdays", "must only contain numbers from 0 (Monday) to 6 (Sunday)")
++        return []
++    return sorted(set(value))
++
++
++def normalize(rule: Mapping[str, Any], due_date: date) -> tuple[dict[str, Any] | None, dict[str, str]]:
++    """Complete a parsed rule for a task due on ``due_date`` (JSON-ready)."""
++    ends_on = rule["ends_on"]
++    if isinstance(ends_on, str):
++        ends_on = timeutil.parse_date(ends_on)
++    if ends_on is not None and ends_on < due_date:
++        return None, {f"{FIELD}.ends_on": "must not be before the due date"}
++    weekdays = list(rule["weekdays"])
++    if rule["frequency"] == WEEKLY and not weekdays:
++        weekdays = [due_date.weekday()]
++    return {
++        "frequency": rule["frequency"],
++        "interval": rule["interval"],
++        "weekdays": weekdays,
++        "workdays_only": rule["workdays_only"],
++        "ends_on": timeutil.date_isoformat(ends_on),
++    }, {}
++
++
++# --------------------------------------------------------------------------
++# Scheduling
++# --------------------------------------------------------------------------
++
++
++def _add_months(day: date, months: int, anchor_day: int) -> date:
++    index = day.year * 12 + day.month - 1 + months
++    year, month = divmod(index, 12)
++    month += 1
++    return date(year, month, min(anchor_day, calendar.monthrange(year, month)[1]))
++
++
++def _next_weekly(day: date, weekdays: list[int], interval: int) -> date:
++    later_this_week = [d for d in weekdays if d > day.weekday()]
++    if later_this_week:
++        return day + timedelta(days=later_this_week[0] - day.weekday())
++    monday = day - timedelta(days=day.weekday()) + timedelta(weeks=interval)
++    return monday + timedelta(days=weekdays[0])
++
++
++def step(rule: Mapping[str, Any], day: date, *, anchor_day: int, working_days: Iterable[int]) -> date:
++    """The scheduled date that follows ``day``."""
++    interval = rule["interval"]
++    if rule["frequency"] == DAILY:
++        if rule["workdays_only"]:
++            return timeutil.add_working_days(day, interval, working_days)
++        return day + timedelta(days=interval)
++    if rule["frequency"] == WEEKLY:
++        return _next_weekly(day, rule["weekdays"] or [day.weekday()], interval)
++    return _add_months(day, interval, anchor_day)
++
++
++def next_due_date(
++    rule: Mapping[str, Any],
++    due_date: date,
++    *,
++    anchor_day: int | None,
++    working_days: Iterable[int],
++    today: date,
++) -> date | None:
++    """Due date of the occurrence after one due on ``due_date``; ``None`` once the series has ended."""
++    working_days = tuple(working_days)
++    anchor = anchor_day or due_date.day
++    ends_on = timeutil.parse_date(rule["ends_on"]) if rule.get("ends_on") else None
++    candidate = step(rule, due_date, anchor_day=anchor, working_days=working_days)
++    while candidate < today and (ends_on is None or candidate <= ends_on):
++        candidate = step(rule, candidate, anchor_day=anchor, working_days=working_days)
++    if ends_on is not None and candidate > ends_on:
++        return None
++    return candidate
++
++
++def from_form(form: Any) -> dict[str, Any] | None:
++    """The rule posted by the task page's repeat form (``None`` stops repeating)."""
++    frequency = (form.get("frequency") or "").strip()
++    if not frequency:
++        return None
++    rule: dict[str, Any] = {"frequency": frequency, "interval": form.get("interval") or 1}
++    if frequency == WEEKLY:
++        rule["weekdays"] = [int(day) for day in form.getlist("weekdays") if day.isdigit()]
++    if frequency == DAILY:
++        rule["workdays_only"] = form.get("workdays_only") in ("1", "on", "true")
++    rule["ends_on"] = form.get("ends_on") or None
++    return rule
++
++
++# --------------------------------------------------------------------------
++# Display
++# --------------------------------------------------------------------------
++
++
++def describe(rule: Mapping[str, Any] | None) -> str:
++    """Short human description such as "Repeats every 2 weeks on Mon, Thu"."""
++    if not rule:
++        return ""
++    interval, frequency = rule["interval"], rule["frequency"]
++    if interval == 1:
++        text = i18n.t(f"recurrence.every_{frequency}")
++    else:
++        text = i18n.t(f"recurrence.every_n_{frequency}", n=interval)
++    if frequency == WEEKLY and rule.get("weekdays"):
++        names = ", ".join(i18n.t(f"weekdays.{timeutil.WEEKDAYS[d]}") for d in rule["weekdays"])
++        text = i18n.t("recurrence.on_days", rule=text, days=names)
++    if rule.get("workdays_only"):
++        text = i18n.t("recurrence.workdays_only", rule=text)
++    if rule.get("ends_on"):
++        text = i18n.t("recurrence.until", rule=text, date=rule["ends_on"])
++    return text
+diff --git a/teamhub/modules/tasks/serializers.py b/teamhub/modules/tasks/serializers.py
+index a82106d..5a7f67a 100644
+--- a/teamhub/modules/tasks/serializers.py
++++ b/teamhub/modules/tasks/serializers.py
+@@ -39,6 +39,9 @@ def task(t: Task, *, today: date | None = None) -> dict[str, Any]:
+         "position": t.position,
+         "overdue": t.is_overdue(today),
+         "watcher_ids": t.watcher_ids,
++        "recurrence": dict(t.recurrence) if t.recurrence is not None else None,
++        "recurrence_series_id": t.recurrence_series_id,
++        "next_occurrence_id": t.next_occurrence_id,
+         "completed_at": timeutil.isoformat(t.completed_at),
+         "created_at": timeutil.isoformat(t.created_at),
+         "updated_at": timeutil.isoformat(t.updated_at),
+diff --git a/teamhub/modules/tasks/service.py b/teamhub/modules/tasks/service.py
+index faee960..417e2cb 100644
+--- a/teamhub/modules/tasks/service.py
++++ b/teamhub/modules/tasks/service.py
+@@ -7,6 +7,9 @@ value of each field and publishes the events other modules rely on:
+ * ``task.assigned`` when the assignee changes (also on creation);
+ * ``task.completed`` / ``task.reopened`` when a task enters or leaves ``done``.
+ 
++Completing a recurring task creates its next occurrence with ``create_task``,
++so the new task publishes the usual ``task.created`` / ``task.assigned``.
++
+ Tasks in projects the user cannot see are reported as missing (``NotFound``).
+ """
+ 
+@@ -30,7 +33,7 @@ from teamhub.modules.projects.models import Project
+ from teamhub.modules.workspaces import service as workspaces
+ from teamhub.modules.workspaces.models import Workspace
+ 
+-from . import filters, labels, ordering
++from . import filters, labels, ordering, recurrence
+ from .models import DONE, OPEN_STATUSES, PRIORITIES, STATUSES, TODO, Label, Task, TaskWatcher
+ 
+ FIELDS = (
+@@ -43,6 +46,7 @@ FIELDS = (
+     "start_date",
+     "estimate",
+     "label_ids",
++    "recurrence",
+ )
+ TITLE_MAX_LENGTH = 200
+ DESCRIPTION_MAX_LENGTH = 20000
+@@ -188,6 +192,11 @@ def _read_fields(v: Validator, *, creating: bool) -> dict[str, Any]:
+             new[name] = v.date(name)
+     if v.has("label_ids"):
+         new["label_ids"] = [] if v.data["label_ids"] is None else v.integer_list("label_ids", required=True)
++    if v.has("recurrence"):
++        rule, errors = recurrence.parse(v.data["recurrence"])
++        for name, message in errors.items():
++            v.add_error(name, message)
++        new["recurrence"] = rule
+     return new
+ 
+ 
+@@ -204,11 +213,30 @@ def _check_references(project: Project, task: Task | None, new: dict[str, Any])
+     due = new["due_date"] if "due_date" in new else (task.due_date if task else None)
+     if start is not None and due is not None and start > due:
+         raise ValidationError.for_field("start_date", "must not be after the due date")
++    _check_recurrence(task, new, due)
+     if "label_ids" in new:
+         return sorted(labels.resolve_labels(project.workspace_id, new.pop("label_ids")), key=lambda lbl: lbl.name)
+     return None
+ 
+ 
++def _check_recurrence(task: Task | None, new: dict[str, Any], due: date | None) -> None:
++    """A recurring task needs a due date, on or before the rule's end date."""
++    if "recurrence" in new:
++        if new["recurrence"] is None:
++            return
++        if due is None:
++            raise ValidationError.for_field("recurrence", "requires a due date")
++        new["recurrence"], errors = recurrence.normalize(new["recurrence"], due)
++        if errors:
++            raise ValidationError.for_fields(errors)
++    elif task is not None and task.recurrence is not None and "due_date" in new:
++        ends_on = task.recurrence.get("ends_on")
++        if due is None:
++            raise ValidationError.for_field("due_date", "is required while the task repeats")
++        if ends_on is not None and due.isoformat() > ends_on:
++            raise ValidationError.for_field("due_date", "must not be after the end of the recurrence")
++
++
+ # --------------------------------------------------------------------------
+ # Changes and events
+ # --------------------------------------------------------------------------
+@@ -268,6 +296,10 @@ def _apply_changes(
+         task.position = position
+     if "assignee_id" in changes and task.assignee_id is not None:
+         add_watcher(task, task.assignee_id)
++    if task.recurrence is not None:
++        task.recurrence_series_id = task.recurrence_series_id or task.id
++        if "due_date" in changes or task.recurrence_anchor_day is None:
++            task.recurrence_anchor_day = task.due_date.day
+     session.flush()
+     if not changes:
+         return changes
+@@ -284,6 +316,7 @@ def _apply_changes(
+         )
+     if "status" in changes and task.status == DONE:
+         _publish("task.completed", task, actor.id, title=task.title, assignee_id=task.assignee_id)
++        schedule_next_occurrence(actor, task)
+     elif "status" in changes and old_status == DONE:
+         _publish("task.reopened", task, actor.id, title=task.title)
+     return changes
+@@ -326,6 +359,7 @@ def create_task(actor: User, project: Project, data: Mapping[str, Any]) -> Task:
+         created_by_id=actor.id,
+         position=ordering.end_position(project.id, status),
+         completed_at=clock.now() if status == DONE else None,
++        recurrence=new.get("recurrence"),
+     )
+     task.labels = labels_to_set
+     session.add(task)
+@@ -333,6 +367,10 @@ def create_task(actor: User, project: Project, data: Mapping[str, Any]) -> Task:
+     if task.assignee_id is not None:
+         add_watcher(task, task.assignee_id)
+     session.flush()
++    if task.recurrence is not None:
++        task.recurrence_series_id = task.id
++        task.recurrence_anchor_day = task.due_date.day
++        session.flush()
+ 
+     _publish(
+         "task.created",
+@@ -382,6 +420,54 @@ def reopen_task(actor: User, task: Task) -> Task:
+     return update_task(actor, task, {"status": TODO})
+ 
+ 
++def schedule_next_occurrence(actor: User, task: Task) -> Task | None:
++    """Create the occurrence that follows a completed recurring task.
++
++    Runs once per task: reopening and completing again does not create a
++    second occurrence. Nothing is created once the series has ended. The
++    assignee is kept if they can still be assigned to the project.
++    """
++    if task.recurrence is None or task.due_date is None or task.next_occurrence_id is not None:
++        return None
++    workspace = task.project.workspace
++    due = recurrence.next_due_date(
++        task.recurrence,
++        task.due_date,
++        anchor_day=task.recurrence_anchor_day,
++        working_days=workspace.working_day_numbers,
++        today=workspace.today(),
++    )
++    if due is None:
++        return None
++    assignee_id = task.assignee_id
++    if assignee_id is not None and not can_be_assigned(accounts.get_user(assignee_id), task.project):
++        assignee_id = None
++    data = {
++        "title": task.title,
++        "description": task.description,
++        "priority": task.priority,
++        "assignee_id": assignee_id,
++        "due_date": due.isoformat(),
++        "estimate": task.estimate,
++        "label_ids": task.label_ids,
++        "recurrence": task.recurrence,
++    }
++    occurrence = create_task(actor, task.project, data)
++    occurrence.recurrence_series_id = task.recurrence_series_id or task.id
++    occurrence.recurrence_anchor_day = task.recurrence_anchor_day
++    task.next_occurrence_id = occurrence.id
++    session.flush()
++    return occurrence
++
++
++def occurrences_query(actor: User, task: Task) -> Select:
++    """Every task of ``task``'s recurrence series (just the task itself outside a series)."""
++    permissions.require(actor, "task.view", task)
++    if task.recurrence_series_id is None:
++        return select(Task).where(Task.id == task.id)
++    return select(Task).where(Task.recurrence_series_id == task.recurrence_series_id)
++
++
+ def delete_task(actor: User, task: Task) -> None:
+     projects.ensure_active(task.project)
+     permissions.require(actor, "task.delete", task)
+diff --git a/teamhub/modules/tasks/templates/tasks/_macros.html b/teamhub/modules/tasks/templates/tasks/_macros.html
+index 60a1240..55cdb8e 100644
+--- a/teamhub/modules/tasks/templates/tasks/_macros.html
++++ b/teamhub/modules/tasks/templates/tasks/_macros.html
+@@ -18,6 +18,10 @@
+   {% endif %}
+ {%- endmacro %}
+ 
++{% macro repeat_icon(task) -%}
++  {% if task.recurrence %}<span class="repeat-icon" title="{{ task.recurrence|recurrence }}" aria-label="{{ task.recurrence|recurrence }}">&#8635;</span>{% endif %}
++{%- endmacro %}
++
+ {% macro assignee_avatar(user) -%}
+   {% if user %}<span class="avatar avatar-sm" title="{{ user.name }}">{{ user.initials }}</span>{% endif %}
+ {%- endmacro %}
+diff --git a/teamhub/modules/tasks/templates/tasks/board.html b/teamhub/modules/tasks/templates/tasks/board.html
+index 81bc112..a8addad 100644
+--- a/teamhub/modules/tasks/templates/tasks/board.html
++++ b/teamhub/modules/tasks/templates/tasks/board.html
+@@ -47,6 +47,7 @@
+                 <span class="task-key">{{ task.key }}</span>
+                 {{ tk.priority(task.priority) }}
+                 {{ tk.due(task, today) }}
++                {{ tk.repeat_icon(task) }}
+                 <span class="spacer"></span>
+                 {{ tk.assignee_avatar(task.assignee) }}
+               </div>
+diff --git a/teamhub/modules/tasks/templates/tasks/detail.html b/teamhub/modules/tasks/templates/tasks/detail.html
+index 74da50c..0d9d791 100644
+--- a/teamhub/modules/tasks/templates/tasks/detail.html
++++ b/teamhub/modules/tasks/templates/tasks/detail.html
+@@ -16,6 +16,7 @@
+         {{ tk.status_badge(task.status) }} {{ tk.priority(task.priority) }} {{ tk.label_chips(task.labels) }}
+         {% if task.is_overdue(today) %}<span class="badge badge-danger">{{ t("tasks.overdue") }}</span>
+         {% elif due_soon %}<span class="badge badge-warning">{{ t("tasks.due_soon") }}</span>{% endif %}
++        {% if task.recurrence %}<span class="badge badge-repeat">&#8635; {{ task.recurrence|recurrence }}</span>{% endif %}
+       </p>
+     </div>
+     <div class="page-actions">
+@@ -88,9 +89,41 @@
+           <dt>{{ t("common.created") }}</dt><dd>{{ task.created_at|localtime }}</dd>
+           {% if task.completed_at %}<dt>{{ t("tasks.completed_at") }}</dt><dd>{{ task.completed_at|localtime }}</dd>{% endif %}
+           <dt>{{ t("tasks.watchers") }}</dt><dd>{{ task.watcher_ids|length }}</dd>
++          {% if next_occurrence %}
++            <dt>{{ t("recurrence.next_occurrence") }}</dt>
++            <dd><a href="{{ url_for('tasks.detail', ws_id=workspace.id, task_id=next_occurrence.id) }}">{{ next_occurrence.key }}</a></dd>
++          {% endif %}
+         </dl>
+       </section>
+ 
++      {% if can_edit or task.recurrence %}
++        {% set rule = task.recurrence or {} %}
++        <section class="card">
++          <h2 class="card-title">{{ t("recurrence.title") }}</h2>
++          <form method="post" action="{{ url_for('tasks.update_recurrence', ws_id=workspace.id, task_id=task.id) }}" class="task-fields recurrence-form">
++            {{ ui.csrf() }}
++            <fieldset {% if not can_edit %}disabled{% endif %}>
++              {{ ui.select("frequency", t("recurrence.frequency"), frequency_options, rule.get("frequency"), blank=t("recurrence.none")) }}
++              {{ ui.input("interval", t("recurrence.interval"), rule.get("interval", 1), type="number") }}
++              <fieldset class="field">
++                <legend>{{ t("recurrence.weekdays") }}</legend>
++                <div class="checkbox-row">
++                  {% for day in range(7) %}
++                    <label class="checkbox-pill">
++                      <input type="checkbox" name="weekdays" value="{{ day }}"{% if day in rule.get("weekdays", []) %} checked{% endif %}>
++                      <span>{{ t("weekdays." ~ ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][day]) }}</span>
++                    </label>
++                  {% endfor %}
++                </div>
++              </fieldset>
++              <label class="checkbox"><input type="checkbox" name="workdays_only" value="1"{% if rule.get("workdays_only") %} checked{% endif %}> {{ t("recurrence.workdays_label") }}</label>
++              {{ ui.input("ends_on", t("recurrence.ends_on"), rule.get("ends_on") or "", type="date") }}
++            </fieldset>
++            {% if can_edit %}<button type="submit" class="btn btn-block">{{ t("recurrence.save") }}</button>{% endif %}
++          </form>
++        </section>
++      {% endif %}
++
+       {% if can_delete %}
+         <form method="post" action="{{ url_for('tasks.delete', ws_id=workspace.id, task_id=task.id) }}" class="danger-link" data-confirm="{{ t('tasks.delete_confirm', task=task.key) }}">
+           {{ ui.csrf() }}
+diff --git a/teamhub/modules/tasks/views.py b/teamhub/modules/tasks/views.py
+index a88b642..0caea68 100644
+--- a/teamhub/modules/tasks/views.py
++++ b/teamhub/modules/tasks/views.py
+@@ -9,7 +9,7 @@ from teamhub.core.validation import field_errors
+ from teamhub.modules.projects import service as projects
+ from teamhub.modules.workspaces.context import current_workspace, workspace_view
+ 
+-from . import labels, service
++from . import labels, recurrence, service
+ from .models import PRIORITIES, STATUSES, Task
+ 
+ bp = Blueprint("tasks", __name__, template_folder="templates")
+@@ -92,6 +92,8 @@ def detail(ws_id: int, task_id: int):
+         assignee_options=[(person.id, person.name) for person in projects.users_who_can_view(task.project)],
+         today=workspace.today(),
+         due_soon=service.is_due_soon(task, workspace),
++        next_occurrence=service.get_task(task.next_occurrence_id) if task.next_occurrence_id else None,
++        frequency_options=[(name, i18n.t(f"recurrence.{name}")) for name in recurrence.FREQUENCIES],
+         can_edit=permissions.can(user, "task.edit", task),
+         can_delete=permissions.can(user, "task.delete", task),
+     )
+@@ -112,6 +114,19 @@ def update(ws_id: int, task_id: int):
+     return _detail(task)
+ 
+ 
++@bp.post("/w/<int:ws_id>/tasks/<int:task_id>/recurrence")
++@workspace_view
++def update_recurrence(ws_id: int, task_id: int):
++    task = _task(ws_id, task_id)
++    try:
++        service.update_task(current_user(), task, {"recurrence": recurrence.from_form(request.form)})
++    except APIError as exc:
++        flash(_describe_error(exc), "error")
++    else:
++        flash(i18n.t("recurrence.saved"), "success")
++    return _detail(task)
++
++
+ @bp.post("/w/<int:ws_id>/tasks/<int:task_id>/complete")
+ @workspace_view
+ def toggle_done(ws_id: int, task_id: int):
+diff --git a/teamhub/static/app.css b/teamhub/static/app.css
+index efcfee7..ed00c87 100644
+--- a/teamhub/static/app.css
++++ b/teamhub/static/app.css
+@@ -1326,3 +1326,7 @@ textarea {
+     display: none;
+   }
+ }
++
++/* Recurring tasks */
++.badge-repeat { background: var(--color-primary-soft); color: var(--color-primary); }
++.repeat-icon { font-size: 13px; color: var(--color-text-muted); cursor: default; }
+diff --git a/teamhub/translations/en.json b/teamhub/translations/en.json
+index ae64d0b..7dc757e 100644
+--- a/teamhub/translations/en.json
++++ b/teamhub/translations/en.json
+@@ -208,6 +208,28 @@
+   "projects.private_help": "Private: only project members and admins can see it",
+   "projects.subtitle": "Projects you can see in this workspace.",
+   "projects.title": "Projects",
++  "recurrence.daily": "Daily",
++  "recurrence.ends_on": "Ends on",
++  "recurrence.every_daily": "Repeats daily",
++  "recurrence.every_monthly": "Repeats monthly",
++  "recurrence.every_n_daily": "Repeats every {n} days",
++  "recurrence.every_n_monthly": "Repeats every {n} months",
++  "recurrence.every_n_weekly": "Repeats every {n} weeks",
++  "recurrence.every_weekly": "Repeats weekly",
++  "recurrence.frequency": "Repeats",
++  "recurrence.interval": "Every (days, weeks or months)",
++  "recurrence.monthly": "Monthly",
++  "recurrence.next_occurrence": "Next occurrence",
++  "recurrence.none": "Does not repeat",
++  "recurrence.on_days": "{rule} on {days}",
++  "recurrence.save": "Save repeat",
++  "recurrence.saved": "Repeat settings saved.",
++  "recurrence.title": "Repeat",
++  "recurrence.until": "{rule} until {date}",
++  "recurrence.weekdays": "On (weekly)",
++  "recurrence.weekly": "Weekly",
++  "recurrence.workdays_label": "Working days only (daily)",
++  "recurrence.workdays_only": "{rule}, working days only",
+   "roles.admin": "Admin",
+   "roles.guest": "Guest",
+   "roles.member": "Member",
+diff --git a/teamhub/translations/fr.json b/teamhub/translations/fr.json
+index ce95ffa..fe0ff91 100644
+--- a/teamhub/translations/fr.json
++++ b/teamhub/translations/fr.json
+@@ -208,6 +208,28 @@
+   "projects.private_help": "Privé : visible uniquement par les membres du projet et les administrateurs",
+   "projects.subtitle": "Les projets visibles dans cet espace.",
+   "projects.title": "Projets",
++  "recurrence.daily": "Quotidienne",
++  "recurrence.ends_on": "Se termine le",
++  "recurrence.every_daily": "Se répète chaque jour",
++  "recurrence.every_monthly": "Se répète chaque mois",
++  "recurrence.every_n_daily": "Se répète tous les {n} jours",
++  "recurrence.every_n_monthly": "Se répète tous les {n} mois",
++  "recurrence.every_n_weekly": "Se répète toutes les {n} semaines",
++  "recurrence.every_weekly": "Se répète chaque semaine",
++  "recurrence.frequency": "Fréquence",
++  "recurrence.interval": "Tous les (jours, semaines ou mois)",
++  "recurrence.monthly": "Mensuelle",
++  "recurrence.next_occurrence": "Occurrence suivante",
++  "recurrence.none": "Ne se répète pas",
++  "recurrence.on_days": "{rule} le {days}",
++  "recurrence.save": "Enregistrer la répétition",
++  "recurrence.saved": "Répétition enregistrée.",
++  "recurrence.title": "Répétition",
++  "recurrence.until": "{rule} jusqu'au {date}",
++  "recurrence.weekdays": "Jours (hebdomadaire)",
++  "recurrence.weekly": "Hebdomadaire",
++  "recurrence.workdays_label": "Jours ouvrés uniquement (quotidienne)",
++  "recurrence.workdays_only": "{rule}, jours ouvrés uniquement",
+   "roles.admin": "Administrateur",
+   "roles.guest": "Invité",
+   "roles.member": "Membre",
+diff --git a/tests/test_tasks_recurrence.py b/tests/test_tasks_recurrence.py
+new file mode 100644
+index 0000000..d35985c
+--- /dev/null
++++ b/tests/test_tasks_recurrence.py
+@@ -0,0 +1,202 @@
++from datetime import date
++
++import pytest
++
++from teamhub.core import events
++from teamhub.modules.tasks import recurrence
++
++MON_FRI = (0, 1, 2, 3, 4)
++
++
++def rule(**fields):
++    base = {"frequency": "daily", "interval": 1, "weekdays": [], "workdays_only": False, "ends_on": None}
++    return {**base, **fields}
++
++
++def complete(user, task_id):
++    return user.api.post(f"/api/v1/tasks/{task_id}/complete", expect=200).get_json()
++
++
++def get(user, task_id):
++    return user.api.get(f"/api/v1/tasks/{task_id}", expect=200).get_json()
++
++
++# -- scheduling -----------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("fields", "due", "expected"),
++    [
++        ({}, date(2026, 3, 6), date(2026, 3, 7)),
++        ({"interval": 3}, date(2026, 3, 6), date(2026, 3, 9)),
++        ({"workdays_only": True}, date(2026, 3, 6), date(2026, 3, 9)),
++        ({"workdays_only": True, "interval": 2}, date(2026, 3, 5), date(2026, 3, 9)),
++        ({"frequency": "weekly", "weekdays": [4]}, date(2026, 3, 6), date(2026, 3, 13)),
++        ({"frequency": "weekly", "weekdays": [0, 3]}, date(2026, 3, 2), date(2026, 3, 5)),
++        ({"frequency": "weekly", "weekdays": [0, 3], "interval": 2}, date(2026, 3, 5), date(2026, 3, 16)),
++        ({"frequency": "monthly"}, date(2026, 3, 15), date(2026, 4, 15)),
++        ({"frequency": "monthly", "interval": 12}, date(2026, 3, 15), date(2027, 3, 15)),
++    ],
++)
++def test_next_due_date(fields, due, expected):
++    assert recurrence.next_due_date(rule(**fields), due, anchor_day=None, working_days=MON_FRI, today=due) == expected
++
++
++def test_monthly_rules_clamp_but_keep_their_anchor_day():
++    def after(due, today=None):
++        return recurrence.next_due_date(
++            rule(frequency="monthly"), due, anchor_day=31, working_days=MON_FRI, today=today or due
++        )
++
++    feb = after(date(2027, 1, 31))
++    assert feb == date(2027, 2, 28)
++    assert after(feb) == date(2027, 3, 31)
++    assert after(date(2028, 1, 31)) == date(2028, 2, 29)
++
++
++def test_series_catch_up_and_end():
++    daily = rule(ends_on="2026-03-10")
++    kwargs = {"anchor_day": None, "working_days": MON_FRI}
++    assert recurrence.next_due_date(daily, date(2026, 3, 1), today=date(2026, 3, 5), **kwargs) == date(2026, 3, 5)
++    assert recurrence.next_due_date(daily, date(2026, 3, 10), today=date(2026, 3, 1), **kwargs) is None
++    assert recurrence.next_due_date(daily, date(2026, 3, 1), today=date(2026, 3, 20), **kwargs) is None
++
++
++# -- API ------------------------------------------------------------------------------------
++
++
++def test_create_with_recurrence(api, owner, project):
++    task = api.create_task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "weekly"})
++    assert task["recurrence"] == rule(frequency="weekly", weekdays=[2])
++    assert task["recurrence_series_id"] == task["id"]
++    assert task["next_occurrence_id"] is None
++    plain = api.create_task(owner, project["id"])
++    assert (plain["recurrence"], plain["recurrence_series_id"]) == (None, None)
++
++
++@pytest.mark.parametrize(
++    ("value", "field"),
++    [
++        ({"frequency": "yearly"}, "recurrence.frequency"),
++        ({"frequency": "daily", "interval": 0}, "recurrence.interval"),
++        ({"frequency": "weekly", "weekdays": [9]}, "recurrence.weekdays"),
++        ({"frequency": "monthly", "weekdays": [1]}, "recurrence.weekdays"),
++        ({"frequency": "weekly", "workdays_only": True}, "recurrence.workdays_only"),
++        ({"frequency": "daily", "ends_on": "2026-03-01"}, "recurrence.ends_on"),
++        ({"frequency": "daily", "every": 2}, "recurrence.every"),
++        ([], "recurrence"),
++    ],
++)
++def test_invalid_recurrence(api, owner, project, value, field):
++    task = api.create_task(owner, project["id"], due_date="2026-03-04")
++    body = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": value}, expect=422).get_json()
++    assert field in body["error"]["details"]["fields"]
++
++
++def test_recurrence_needs_a_due_date(api, owner, project):
++    body = owner.api.post(
++        f"/api/v1/projects/{project['id']}/tasks", {"title": "x", "recurrence": {"frequency": "daily"}}, expect=422
++    ).get_json()
++    assert "recurrence" in body["error"]["details"]["fields"]
++    task = api.create_task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "daily"})
++    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"due_date": None}, expect=422)
++    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": None, "due_date": None}, expect=200)
++
++
++def test_completing_creates_the_next_occurrence(app, api, owner, workspace, project):
++    member = api.add_member(owner, workspace["id"])
++    task = api.create_task(
++        owner,
++        project["id"],
++        "Backups",
++        priority="high",
++        assignee_id=member.id,
++        due_date="2026-03-06",
++        recurrence={"frequency": "daily", "workdays_only": True},
++    )
++    with app.app_context(), events.capture("task.*") as captured:
++        done = complete(owner, task["id"])
++    nxt = get(owner, done["next_occurrence_id"])
++    assert (nxt["key"], nxt["status"], nxt["due_date"]) == ("WEB-2", "todo", "2026-03-09")
++    assert (nxt["title"], nxt["priority"], nxt["assignee"]["id"]) == ("Backups", "high", member.id)
++    assert nxt["recurrence"] == done["recurrence"]
++    assert nxt["recurrence_series_id"] == task["id"]
++    names = [event.name for event in captured]
++    assert names == ["task.updated", "task.completed", "task.created", "task.assigned"]
++
++    notes = member.api.get("/api/v1/notifications", expect=200).get_json()["data"]
++    assert notes[0]["kind"] == "assigned" and notes[0]["task"]["id"] == nxt["id"]
++
++
++def test_reopening_does_not_duplicate(api, owner, project):
++    task = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
++    first = complete(owner, task["id"])["next_occurrence_id"]
++    owner.api.post(f"/api/v1/tasks/{task['id']}/reopen", expect=200)
++    assert complete(owner, task["id"])["next_occurrence_id"] == first
++    assert len(owner.api.get(f"/api/v1/projects/{project['id']}/tasks", expect=200).get_json()["data"]) == 2
++
++
++def test_series_ends_and_clearing_stops_it(api, owner, project):
++    task = api.create_task(
++        owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "ends_on": "2026-03-08"}
++    )
++    assert complete(owner, task["id"])["next_occurrence_id"] is None
++    other = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
++    owner.api.patch(f"/api/v1/tasks/{other['id']}", {"recurrence": None}, expect=200)
++    assert complete(owner, other["id"])["next_occurrence_id"] is None
++
++
++def test_overdue_series_catches_up_in_workspace_timezone(api, owner, frozen_clock):
++    ws = api.create_workspace(owner, name="Tokyo", timezone="Asia/Tokyo")
++    project = api.create_project(owner, ws["id"])
++    task = api.create_task(owner, project["id"], due_date="2026-02-20", recurrence={"frequency": "daily"})
++    frozen_clock.set("2026-03-02T16:00:00Z")  # already Tuesday in Tokyo
++    nxt = get(owner, complete(owner, task["id"])["next_occurrence_id"])
++    assert nxt["due_date"] == "2026-03-03"
++
++
++def test_occurrences_list(api, owner, project):
++    task = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
++    ids = [task["id"]]
++    for _ in range(2):
++        ids.append(complete(owner, ids[-1])["next_occurrence_id"])
++    body = owner.api.get(f"/api/v1/tasks/{ids[-1]}/occurrences?limit=2", expect=200).get_json()
++    assert [t["id"] for t in body["data"]] == ids[:2]
++    rest = owner.api.get(f"/api/v1/tasks/{ids[0]}/occurrences?cursor={body['next_cursor']}", expect=200).get_json()
++    assert [t["id"] for t in rest["data"]] == ids[2:]
++    plain = api.create_task(owner, project["id"])
++    body = owner.api.get(f"/api/v1/tasks/{plain['id']}/occurrences", expect=200).get_json()
++    assert [t["id"] for t in body["data"]] == [plain["id"]]
++
++
++def test_viewers_cannot_set_recurrence(api, owner, workspace, project):
++    viewer = api.add_member(owner, workspace["id"], "viewer")
++    task = api.create_task(owner, project["id"], due_date="2026-03-04")
++    viewer.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": {"frequency": "daily"}}, expect=403)
++    viewer.api.get(f"/api/v1/tasks/{task['id']}/occurrences", expect=200)
++
++
++# -- UI --------------------------------------------------------------------------------------
++
++
++@pytest.fixture
++def browser(client, owner):
++    client.post("/login", data={"email": owner.email, "password": "correct-horse-battery"})
++    return client
++
++
++def test_task_page_sets_and_shows_recurrence(browser, api, owner, workspace, project):
++    task = api.create_task(owner, project["id"], due_date="2026-03-02")
++    url = f"/w/{workspace['id']}/tasks/{task['id']}"
++    response = browser.post(
++        f"{url}/recurrence", data={"frequency": "weekly", "interval": "2", "weekdays": ["0", "3"], "ends_on": ""}
++    )
++    assert response.status_code == 302
++    assert get(owner, task["id"])["recurrence"] == rule(frequency="weekly", interval=2, weekdays=[0, 3])
++    page = browser.get(url).get_data(as_text=True)
++    assert "Repeats every 2 weeks on Mon, Thu" in page
++    board = browser.get(f"/w/{workspace['id']}/projects/{project['id']}/board").get_data(as_text=True)
++    assert 'class="repeat-icon"' in board
++
++    browser.post(f"{url}/recurrence", data={"frequency": ""})
++    assert get(owner, task["id"])["recurrence"] is None

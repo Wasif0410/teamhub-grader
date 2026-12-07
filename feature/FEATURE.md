@@ -1,98 +1,73 @@
-# Feature: Recurring tasks
+# Task dependencies ("blocked by")
 
-**Status:** ready for development · **Area:** Tasks · **Requested by:** Product
+**Type:** Feature · **Area:** Tasks · **Requested by:** Product (several customer requests)
 
 ## Why
 
-Teams keep re-creating the same chores by hand: the weekly metrics review, the daily
-stand-up notes, the monthly invoice run. We want a task to be able to repeat on a
-schedule, so that finishing one occurrence lines up the next one automatically.
+Teams keep writing "waiting on WEB-12" in descriptions and then closing the task anyway. We want
+real dependencies: a task can be marked as blocked by other tasks, and it cannot be finished while
+any of them is still open.
 
 ## What
 
-### The recurrence rule
+A task can be **blocked by** any number of other tasks of the same workspace, in any project the
+user can see.
 
-A task can carry a recurrence rule:
+### API
 
-```json
-{"frequency": "weekly", "interval": 2, "weekdays": [0, 3], "workdays_only": false, "ends_on": "2026-12-31"}
-```
+- `POST /api/v1/tasks/<id>/blockers` with `{"task_id": <blocker id>}`: task `<blocker id>` now
+  blocks task `<id>`. Returns `201` with the updated task.
+- `DELETE /api/v1/tasks/<id>/blockers/<blocker_id>`: removes the link. Returns `200` with the
+  updated task, or `404` if `<id>` is not blocked by `<blocker_id>`.
 
-| Field           | Type           | Notes |
-|-----------------|----------------|-------|
-| `frequency`     | string         | Required. `daily`, `weekly` or `monthly`. |
-| `interval`      | integer        | Optional, default `1`, at least 1. "Every N days / weeks / months". |
-| `weekdays`      | list of ints   | Weekly only. `0` = Monday ... `6` = Sunday. If omitted for a weekly rule, it repeats on the weekday of the task's due date. Not allowed for daily/monthly. |
-| `workdays_only` | boolean        | Daily only, default `false`. When true, only the workspace's working days count (Workspace settings → working days), so "every day" on a Friday means the next Monday in a Mon-Fri workspace. Not allowed for weekly/monthly. |
-| `ends_on`       | date or `null` | Optional last date the series may land on. Must not be before the task's due date. |
+Every task in the API (single task, lists, responses of the endpoints above) gains:
 
-API:
+- `blocked_by`: the blockers as `{"id", "key", "title", "status"}`, **ordered by id**;
+- `blocking`: ids of the tasks this task blocks, ascending;
+- `is_blocked`: `true` when at least one blocker is not `done`.
 
-- Set it with a `recurrence` field when creating a task (`POST /api/v1/projects/<id>/tasks`) or
-  updating one (`PATCH /api/v1/tasks/<id>`). `"recurrence": null` stops the task repeating.
-- Every task in API responses has `recurrence`: `null`, or the rule with all five fields filled in
-  (defaults applied, `weekdays` sorted; a weekly rule sent without weekdays comes back with the
-  due date's weekday; `weekdays` is `[]` for daily/monthly rules; `ends_on` is `null` when not set).
-- A recurring task must have a due date. Setting a rule without one is rejected.
-- Invalid rules get our standard `422 validation_error` response; the field errors are keyed by
-  `recurrence` or `recurrence.<field>` (for example `recurrence.interval`).
-- Each task also exposes `recurrence_series_id` and `next_occurrence_id`. The series id is set as
-  soon as a task gets a recurrence rule and is shared by every occurrence created from it; it is
-  `null` for tasks that never had a rule. `next_occurrence_id` is the id of the task created when
-  this one was completed, otherwise `null`.
+### Rules
 
-### Completing a recurring task
+- A task cannot block itself, and links cannot form a cycle (A blocked by B blocked by A, or any
+  longer chain): `422` with code `validation_error`. A missing or non-integer `task_id` is also
+  `422` (on the `task_id` field, like other validation errors).
+- Adding a link that already exists is `409` (`conflict`) and changes nothing.
+- The blocker must be a task of the same workspace that the user can see. Otherwise (other
+  workspace, project the user can't see, no such task) the answer is `404`, exactly as for a task
+  that doesn't exist.
+- **A blocked task cannot be moved to `done` by any route**: changing its status, the
+  `/complete` endpoint, or dragging it to the Done column of the board. The answer is `409` with
+  error code `task_blocked`, and `details.blocked_by` is the list of keys of the blockers that are
+  still open (e.g. `["WEB-12"]`). Moving a blocked task to any other status, or editing its other
+  fields, still works.
+- Tasks that are already done stay done if a blocker is added or reopened later.
+- Deleting a task removes its links (the tasks it blocked are no longer blocked by it).
+- Archived projects are read-only: adding or removing blockers on their tasks is `409`
+  (`conflict`), as for any other change.
+- Permissions: the same as editing the blocked task (members, admins, owners, and guests in the
+  projects they belong to), and the user must be able to see the blocker. Viewers get `403`.
+- Errors use the standard error format (`{"error": {"code", "message", "details"}}`).
 
-When a recurring task is marked done (however that happens: status update, the complete
-endpoint, or dragging the card into Done on the board), the next occurrence is created right away:
+### Notifications and activity
 
-- same project, title, description, priority, assignee, labels and recurrence rule; status `todo`;
-  it gets a normal new task key (e.g. `WEB-43`);
-- its due date is computed **from the due date of the completed task, not from when it was
-  completed**: finishing Friday's weekly task early on Monday still schedules the next one a week
-  after Friday;
-- daily: due date + interval days (or + interval working days with `workdays_only`);
-- weekly: the next listed weekday after the due date in the same week, otherwise the first listed
-  weekday `interval` weeks later (weeks run Monday to Sunday);
-- monthly: same day of the month `interval` months later. Short months clamp to their last day but
-  the series keeps its original day: Jan 31 → Feb 28 (29 in leap years) → Mar 31 → Apr 30;
-- dates are evaluated in the workspace's timezone. If the series has fallen behind (the computed
-  date is before *today* in the workspace's timezone), it skips forward along the schedule to the
-  first date that is today or later. Missed occurrences are not back-filled;
-- if the next date would fall after `ends_on`, the series is over and nothing is created.
-
-Reopening a completed occurrence and completing it again must never create a second follow-up.
-If the assignee can no longer be assigned to the project, the new occurrence is unassigned.
-
-The new occurrence is a regular task in every way: it should show up in the project's activity
-feed as a newly created task and the assignee should be notified just like for any task assigned to
-them (and, as usual, people are not notified about things they did themselves).
-
-### Listing a series
-
-`GET /api/v1/tasks/<id>/occurrences` returns every task of that task's series, oldest first,
-using our standard list format and pagination (`limit`, `cursor`, `{"data": [...], "next_cursor"}`).
-For a task that has never repeated it returns just that task. Same visibility as `GET /api/v1/tasks/<id>`.
-
-### Permissions
-
-Exactly the same as editing a task: viewers cannot set or clear a recurrence, guests can only do it in
-projects they belong to, and archived projects are read-only.
-
-### Out of scope
-
-No background generation: if a recurring task's due date passes while it is still open, nothing
-is created automatically (no nightly job creates occurrences). The next occurrence only appears when
-the current one is completed. No "edit all future occurrences", no yearly rules.
+- When the last open blocker of a task is completed (by any route), that task's assignee gets an
+  in-app notification of kind `unblocked` for the task, unless they completed the blocker
+  themselves. Nobody is notified while other blockers are still open.
+- The blocked task's project activity feed shows an entry when a blocker is added
+  (`task.blocker_added`), removed (`task.blocker_removed`), and when the task becomes unblocked
+  (`task.unblocked`). These entries have `task_id` set to the blocked task.
 
 ### UI
 
-- Board cards and the task page show a small repeat indicator for recurring tasks, and the task page
-  says how it repeats (e.g. "Repeats every 2 weeks on Mon, Thu").
-- People who can edit the task can set, change or clear the recurrence from the task page.
+- Board cards show a lock indicator on blocked (not done) tasks.
+- The task page has a "Blocked by" section listing the blockers (with links), where people who can
+  edit the task can add a blocker by its key and remove one; it also lists the tasks this one is
+  "Blocking".
+- Trying to complete a blocked task from the task page shows a clear message naming the blocking
+  tasks, and the task stays open.
 
-### Done when
+### Also
 
-- API behaves as above, `docs/api.md` documents it, and existing behaviour is unchanged.
-- Works on an existing database after upgrading (no manual steps beyond the usual `init-db`).
-- Tests cover the new behaviour; the whole suite passes.
+- Works on an existing database after the usual `flask --app teamhub init-db`.
+- `docs/api.md` documents the new endpoints, fields and error.
+- Existing behaviour is unchanged.

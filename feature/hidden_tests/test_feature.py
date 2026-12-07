@@ -1,41 +1,53 @@
-"""Hidden acceptance tests for the recurring-tasks feature (see FEATURE.md).
+"""Hidden acceptance tests for the task dependencies feature (see FEATURE.md).
 
 Only the API contract from FEATURE.md, documented endpoints and user-visible
 behaviour are checked. Groups (by test name prefix):
 
-* test_core_*        rule handling and scheduling
+* test_core_*        links, fields and rules
 * test_integration_* behaviour that depends on fitting into the rest of the app
 * test_ui_*          server-rendered pages
 """
 
+import json
 import re
 import sqlite3
-
-import pytest
-
-from teamhub.core import clock
-
-WEEKLY_MON_THU = {"frequency": "weekly", "weekdays": [0, 3]}
-
-
-def complete(user, task_id: int) -> dict:
-    return user.api.post(f"/api/v1/tasks/{task_id}/complete", expect=200).get_json()
 
 
 def get_task(user, task_id: int) -> dict:
     return user.api.get(f"/api/v1/tasks/{task_id}", expect=200).get_json()
 
 
-def next_of(user, task_id: int) -> dict:
-    done = get_task(user, task_id)
-    assert done["next_occurrence_id"], f"no next occurrence for task {task_id}: {done}"
-    return get_task(user, done["next_occurrence_id"])
+def block(user, task_id: int, blocker_id: int, expect: int = 201):
+    return user.api.post(f"/api/v1/tasks/{task_id}/blockers", {"task_id": blocker_id}, expect=expect)
 
 
-def field_keys(response) -> list[str]:
+def unblock(user, task_id: int, blocker_id: int, expect: int = 200):
+    return user.api.delete(f"/api/v1/tasks/{task_id}/blockers/{blocker_id}", expect=expect)
+
+
+def error_code(response) -> str:
     body = response.get_json()
-    assert body["error"]["code"] == "validation_error", body
-    return list(body["error"].get("details", {}).get("fields", {}))
+    assert set(body) == {"error"}, body
+    assert isinstance(body["error"].get("message"), str), body
+    assert isinstance(body["error"].get("details", {}), dict), body
+    return body["error"]["code"]
+
+
+def blocked_by_ids(task: dict) -> list[int]:
+    return [b["id"] for b in task["blocked_by"]]
+
+
+def notifications(user, kind: str | None = None) -> list[dict]:
+    data = user.api.get("/api/v1/notifications?limit=100", expect=200).get_json()["data"]
+    return [n for n in data if kind is None or n["kind"] == kind]
+
+
+def feed(user, project_id: int) -> list[dict]:
+    return user.api.get(f"/api/v1/projects/{project_id}/activity?limit=100", expect=200).get_json()["data"]
+
+
+def feed_events(user, project_id: int, task_id: int) -> list[str]:
+    return [e["event"] for e in feed(user, project_id) if e.get("task_id") == task_id]
 
 
 # ---------------------------------------------------------------------------
@@ -43,192 +55,166 @@ def field_keys(response) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_core_create_returns_normalized_rule(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "weekdays": [3, 0]})
-    expected = {"frequency": "weekly", "interval": 1, "weekdays": [0, 3], "workdays_only": False, "ends_on": None}
-    assert {k: task["recurrence"][k] for k in expected} == expected
-    assert get_task(owner, task["id"])["recurrence"]["weekdays"] == [0, 3]
-    assert task["recurrence_series_id"] is not None
-    assert task["next_occurrence_id"] is None
+def test_core_add_blocker_returns_task_with_dependency_fields(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Design the form")
+    task = api.task(owner, project["id"], title="Build the form")
+    assert task["blocked_by"] == [] and task["blocking"] == [] and task["is_blocked"] is False
 
-    daily = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    assert daily["recurrence"]["interval"] == 1
-    assert daily["recurrence"]["weekdays"] == []
-    assert daily["recurrence"]["workdays_only"] is False
-
-    plain = api.task(owner, project["id"], title="One-off")
-    assert plain["recurrence"] is None
-    assert plain["recurrence_series_id"] is None
-    assert plain["next_occurrence_id"] is None
-
-
-def test_core_update_and_clear_recurrence(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-04")
-    body = owner.api.patch(
-        f"/api/v1/tasks/{task['id']}", {"recurrence": {"frequency": "monthly", "interval": 2}}, expect=200
-    ).get_json()
-    assert body["recurrence"]["frequency"] == "monthly"
-    assert body["recurrence"]["interval"] == 2
-
-    body = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": None}, expect=200).get_json()
-    assert body["recurrence"] is None
-    done = complete(owner, task["id"])
-    assert done["next_occurrence_id"] is None
-    assert len(api.project_tasks(owner, project["id"])) == 1
+    body = block(owner, task["id"], blocker["id"]).get_json()
+    assert body["id"] == task["id"]
+    assert body["blocked_by"] == [{"id": blocker["id"], "key": "WEB-1", "title": "Design the form", "status": "todo"}]
+    assert body["is_blocked"] is True
+    assert get_task(owner, task["id"])["blocked_by"] == body["blocked_by"]
+    other_side = get_task(owner, blocker["id"])
+    assert other_side["blocking"] == [task["id"]]
+    assert other_side["blocked_by"] == [] and other_side["is_blocked"] is False
+    listed = {t["id"]: t for t in api.project_tasks(owner, project["id"])}
+    assert listed[task["id"]]["is_blocked"] is True
+    assert listed[blocker["id"]]["blocking"] == [task["id"]]
 
 
-INVALID_RULES = [
-    {"frequency": "yearly"},
-    {"frequency": "daily", "interval": 0},
-    {"frequency": "weekly", "weekdays": [7]},
-    {"frequency": "daily", "weekdays": [1]},
-    {"frequency": "monthly", "workdays_only": True},
-    {"frequency": "daily", "ends_on": "next week"},
-    {"frequency": "daily", "ends_on": "2026-03-01"},
-    {"interval": 2},
-    "weekly",
-]
+def test_core_blockers_ordered_by_id_and_removable(api, owner, project):
+    task = api.task(owner, project["id"], title="Release")
+    first = api.task(owner, project["id"], title="QA")
+    second = api.task(owner, project["id"], title="Docs")
+    block(owner, task["id"], second["id"])
+    body = block(owner, task["id"], first["id"]).get_json()
+    assert blocked_by_ids(body) == [first["id"], second["id"]]
+
+    body = unblock(owner, task["id"], first["id"]).get_json()
+    assert blocked_by_ids(body) == [second["id"]]
+    assert get_task(owner, first["id"])["blocking"] == []
+    response = unblock(owner, task["id"], first["id"], expect=404)
+    assert error_code(response) == "not_found"
+    body = unblock(owner, task["id"], second["id"]).get_json()
+    assert body["blocked_by"] == [] and body["is_blocked"] is False
 
 
-def test_core_invalid_rules_are_rejected(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-05")
-    for rule in INVALID_RULES:
-        response = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": rule})
-        assert response.status_code == 422, (rule, response.status_code)
-        assert any(key.startswith("recurrence") for key in field_keys(response)), (rule, response.get_json())
-    assert get_task(owner, task["id"])["recurrence"] is None
-    ok = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": {"frequency": "daily"}}, expect=200)
-    assert ok.get_json()["recurrence"]["frequency"] == "daily"
+def test_core_is_blocked_follows_blocker_status(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Backend")
+    task = api.task(owner, project["id"], title="Frontend")
+    block(owner, task["id"], blocker["id"])
+
+    owner.api.post(f"/api/v1/tasks/{blocker['id']}/complete", expect=200)
+    body = get_task(owner, task["id"])
+    assert body["is_blocked"] is False
+    assert body["blocked_by"][0]["status"] == "done"
+
+    owner.api.post(f"/api/v1/tasks/{blocker['id']}/reopen", expect=200)
+    body = get_task(owner, task["id"])
+    assert body["is_blocked"] is True
+    assert body["blocked_by"][0]["status"] == "todo"
 
 
-def test_core_recurrence_requires_due_date(api, owner, project):
-    response = owner.api.post(
-        f"/api/v1/projects/{project['id']}/tasks", {"title": "No date", "recurrence": {"frequency": "daily"}}, expect=422
-    )
-    assert any(key.startswith("recurrence") for key in field_keys(response))
-    assert api.project_tasks(owner, project["id"]) == []
-    dated = api.task(owner, project["id"], due_date="2026-03-03", recurrence={"frequency": "daily"})
-    assert dated["recurrence"]["frequency"] == "daily"
+def test_core_task_cannot_block_itself(api, owner, project):
+    task = api.task(owner, project["id"])
+    response = block(owner, task["id"], task["id"], expect=422)
+    assert error_code(response) == "validation_error"
+    assert get_task(owner, task["id"])["blocked_by"] == []
 
 
-def test_core_completion_creates_copy_with_next_due_date(api, owner, workspace, project):
-    member = api.add_member(owner, workspace["id"])
-    label = owner.api.post(f"/api/v1/workspaces/{workspace['id']}/labels", {"name": "ops"}, expect=201).get_json()
-    task = api.task(
-        owner,
-        project["id"],
-        title="Check backups",
-        description="Look at last night's logs",
-        priority="high",
-        assignee_id=member.id,
-        label_ids=[label["id"]],
-        due_date="2026-03-03",
-        recurrence={"frequency": "daily"},
-    )
-    done = complete(owner, task["id"])
-    assert done["status"] == "done"
-    nxt = get_task(owner, done["next_occurrence_id"])
-    assert nxt["id"] != task["id"]
-    assert nxt["key"] != task["key"] and nxt["key"].startswith("WEB-")
-    assert nxt["status"] == "todo"
-    assert nxt["due_date"] == "2026-03-04"
-    assert nxt["project_id"] == project["id"]
-    assert nxt["title"] == "Check backups"
-    assert nxt["description"] == "Look at last night's logs"
-    assert nxt["priority"] == "high"
-    assert nxt["assignee"]["id"] == member.id
-    assert [lbl["id"] for lbl in nxt["labels"]] == [label["id"]]
-    assert nxt["recurrence"] == done["recurrence"]
-    assert len(api.project_tasks(owner, project["id"])) == 2
+def test_core_direct_cycle_is_rejected(api, owner, project):
+    a = api.task(owner, project["id"], title="A")
+    b = api.task(owner, project["id"], title="B")
+    block(owner, a["id"], b["id"])
+    response = block(owner, b["id"], a["id"], expect=422)
+    assert error_code(response) == "validation_error"
+    assert get_task(owner, b["id"])["blocked_by"] == []
+    assert blocked_by_ids(get_task(owner, a["id"])) == [b["id"]]
 
 
-def test_core_daily_and_weekly_intervals(api, owner, project):
-    daily = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily", "interval": 3})
-    complete(owner, daily["id"])
-    assert next_of(owner, daily["id"])["due_date"] == "2026-03-05"
-
-    weekly = api.task(
-        owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "interval": 2, "weekdays": [0, 3]}
-    )
-    complete(owner, weekly["id"])
-    second = next_of(owner, weekly["id"])
-    assert second["due_date"] == "2026-03-05"  # Thursday of the same week
-    complete(owner, second["id"])
-    assert next_of(owner, second["id"])["due_date"] == "2026-03-16"  # Monday two weeks later
-
-    plain_weekly = api.task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "weekly"})
-    assert plain_weekly["recurrence"]["weekdays"] == [2]
-    complete(owner, plain_weekly["id"])
-    assert next_of(owner, plain_weekly["id"])["due_date"] == "2026-03-11"
+def test_core_longer_cycle_is_rejected_but_diamond_is_fine(api, owner, project):
+    a, b, c, d = (api.task(owner, project["id"], title=name) for name in "ABCD")
+    block(owner, a["id"], b["id"])  # B blocks A
+    block(owner, b["id"], c["id"])  # C blocks B
+    block(owner, c["id"], d["id"])  # D blocks C
+    response = block(owner, d["id"], a["id"], expect=422)  # A blocks D would close the loop
+    assert error_code(response) == "validation_error"
+    assert get_task(owner, d["id"])["blocked_by"] == []
+    # Shared ancestors without a loop are allowed.
+    block(owner, a["id"], c["id"])
+    block(owner, a["id"], d["id"])
+    assert blocked_by_ids(get_task(owner, a["id"])) == sorted([b["id"], c["id"], d["id"]])
 
 
-def test_core_schedule_follows_due_date_not_completion_date(api, owner, project):
-    # Due Friday, finished early on Monday: the next one is a week after Friday.
-    task = api.task(owner, project["id"], due_date="2026-03-06", recurrence={"frequency": "weekly"})
-    complete(owner, task["id"])
-    assert next_of(owner, task["id"])["due_date"] == "2026-03-13"
+def test_core_duplicate_link_is_a_conflict(api, owner, project):
+    blocker = api.task(owner, project["id"])
+    task = api.task(owner, project["id"])
+    block(owner, task["id"], blocker["id"])
+    response = block(owner, task["id"], blocker["id"], expect=409)
+    assert error_code(response) == "conflict"
+    assert blocked_by_ids(get_task(owner, task["id"])) == [blocker["id"]]
+    assert get_task(owner, blocker["id"])["blocking"] == [task["id"]]
 
 
-def test_core_monthly_clamps_to_month_end_and_keeps_anchor(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-31", recurrence={"frequency": "monthly"})
-    dates = []
-    current = task
-    for _ in range(3):
-        complete(owner, current["id"])
-        current = next_of(owner, current["id"])
-        dates.append(current["due_date"])
-    assert dates == ["2026-04-30", "2026-05-31", "2026-06-30"]
-
-    leap = api.task(owner, project["id"], due_date="2028-01-31", recurrence={"frequency": "monthly"})
-    complete(owner, leap["id"])
-    feb = next_of(owner, leap["id"])
-    assert feb["due_date"] == "2028-02-29"
-    complete(owner, feb["id"])
-    assert next_of(owner, feb["id"])["due_date"] == "2028-03-31"
+def test_core_blocker_from_another_project_of_the_workspace(api, owner, workspace, project):
+    other = api.project(owner, workspace["id"], name="Mobile app", key="APP")
+    blocker = api.task(owner, other["id"], title="API endpoint")
+    task = api.task(owner, project["id"], title="Web page")
+    body = block(owner, task["id"], blocker["id"]).get_json()
+    assert body["blocked_by"] == [{"id": blocker["id"], "key": "APP-1", "title": "API endpoint", "status": "todo"}]
+    assert get_task(owner, blocker["id"])["blocking"] == [task["id"]]
 
 
-def test_core_ends_on_stops_the_series(api, owner, project):
-    task = api.task(
-        owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily", "ends_on": "2026-03-03"}
-    )
-    assert task["recurrence"]["ends_on"] == "2026-03-03"
-    complete(owner, task["id"])
-    last = next_of(owner, task["id"])
-    assert last["due_date"] == "2026-03-03"
-    done = complete(owner, last["id"])
-    assert done["next_occurrence_id"] is None
-    assert len(api.project_tasks(owner, project["id"])) == 2
+def test_core_blocker_must_exist_in_the_same_workspace(api, owner, project):
+    task = api.task(owner, project["id"])
+    elsewhere_ws = api.workspace(owner, name="Side project")
+    elsewhere = api.project(owner, elsewhere_ws["id"], name="Side", key="SIDE")
+    foreign = api.task(owner, elsewhere["id"])
+    for blocker_id in (foreign["id"], 999999):
+        response = block(owner, task["id"], blocker_id, expect=404)
+        assert error_code(response) == "not_found"
+    for bad in ({}, {"task_id": "abc"}):
+        response = owner.api.post(f"/api/v1/tasks/{task['id']}/blockers", bad, expect=422)
+        assert error_code(response) == "validation_error"
+        assert "task_id" in response.get_json()["error"]["details"].get("fields", {})
+    assert get_task(owner, task["id"])["blocked_by"] == []
 
 
-def test_core_reopen_and_complete_again_does_not_duplicate(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    first = complete(owner, task["id"])["next_occurrence_id"]
-    owner.api.post(f"/api/v1/tasks/{task['id']}/reopen", expect=200)
-    again = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"status": "done"}, expect=200).get_json()
-    assert again["next_occurrence_id"] == first
-    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"status": "in_progress"}, expect=200)
-    complete(owner, task["id"])
-    assert len(api.project_tasks(owner, project["id"])) == 2
+def test_core_blocked_task_cannot_be_set_to_done(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Approve budget")
+    task = api.task(owner, project["id"], title="Order laptops")
+    block(owner, task["id"], blocker["id"])
+
+    response = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"status": "done"}, expect=409)
+    assert error_code(response) == "task_blocked"
+    assert response.get_json()["error"]["details"]["blocked_by"] == ["WEB-1"]
+    assert get_task(owner, task["id"])["status"] == "todo"
+
+    # Other changes still work while blocked.
+    body = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"status": "in_progress", "title": "Order 3 laptops"}, expect=200).get_json()
+    assert body["status"] == "in_progress" and body["title"] == "Order 3 laptops"
+
+    owner.api.patch(f"/api/v1/tasks/{blocker['id']}", {"status": "done"}, expect=200)
+    body = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"status": "done"}, expect=200).get_json()
+    assert body["status"] == "done"
 
 
-def test_core_occurrences_endpoint_and_series_ids(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    complete(owner, task["id"])
-    second = next_of(owner, task["id"])
-    complete(owner, second["id"])
-    third = next_of(owner, second["id"])
-    api.task(owner, project["id"], title="Unrelated")
+def test_core_done_tasks_stay_done(api, owner, project):
+    task = api.task(owner, project["id"], title="Shipped")
+    blocker = api.task(owner, project["id"], title="Late finding")
+    owner.api.post(f"/api/v1/tasks/{task['id']}/complete", expect=200)
+    block(owner, task["id"], blocker["id"])
+    body = get_task(owner, task["id"])
+    assert body["status"] == "done"
+    assert blocked_by_ids(body) == [blocker["id"]]
+    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"title": "Shipped (v2)"}, expect=200)
+    assert get_task(owner, task["id"])["status"] == "done"
 
-    for some in (task, second, third):
-        body = owner.api.get(f"/api/v1/tasks/{some['id']}/occurrences", expect=200).get_json()
-        assert [t["id"] for t in body["data"]] == [task["id"], second["id"], third["id"]]
-        assert body["next_cursor"] is None
-    series = {get_task(owner, t["id"])["recurrence_series_id"] for t in (task, second, third)}
-    assert len(series) == 1 and None not in series
 
-    lonely = api.task(owner, project["id"], title="Never repeats")
-    body = owner.api.get(f"/api/v1/tasks/{lonely['id']}/occurrences", expect=200).get_json()
-    assert [t["id"] for t in body["data"]] == [lonely["id"]]
+def test_core_deleting_a_task_removes_its_links(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Obsolete")
+    task = api.task(owner, project["id"], title="Main")
+    downstream = api.task(owner, project["id"], title="Downstream")
+    block(owner, task["id"], blocker["id"])
+    block(owner, downstream["id"], task["id"])
+
+    owner.api.delete(f"/api/v1/tasks/{blocker['id']}", expect=204)
+    body = get_task(owner, task["id"])
+    assert body["blocked_by"] == [] and body["is_blocked"] is False
+    owner.api.delete(f"/api/v1/tasks/{task['id']}", expect=204)
+    assert get_task(owner, downstream["id"])["blocked_by"] == []
+    owner.api.post(f"/api/v1/tasks/{downstream['id']}/complete", expect=200)
 
 
 # ---------------------------------------------------------------------------
@@ -236,187 +222,159 @@ def test_core_occurrences_endpoint_and_series_ids(api, owner, project):
 # ---------------------------------------------------------------------------
 
 
-def test_integration_new_occurrence_in_activity_feed(api, owner, workspace, project):
-    member = api.add_member(owner, workspace["id"])
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    complete(member, task["id"])
-    new_id = get_task(owner, task["id"])["next_occurrence_id"]
-    feed = owner.api.get(f"/api/v1/projects/{project['id']}/activity?limit=100", expect=200).get_json()["data"]
-    created = [e for e in feed if e["event"] == "task.created" and e.get("task_id") == new_id]
-    assert len(created) == 1, feed
-    assert created[0]["actor"]["id"] == member.id
-    assert [e for e in feed if e["event"] == "task.completed" and e.get("task_id") == task["id"]]
+def test_integration_complete_endpoint_rejects_blocked_task(api, owner, project):
+    done_blocker = api.task(owner, project["id"], title="Done already")
+    open_blocker = api.task(owner, project["id"], title="Still open")
+    task = api.task(owner, project["id"], title="Blocked")
+    block(owner, task["id"], done_blocker["id"])
+    block(owner, task["id"], open_blocker["id"])
+    owner.api.post(f"/api/v1/tasks/{done_blocker['id']}/complete", expect=200)
+
+    response = owner.api.post(f"/api/v1/tasks/{task['id']}/complete", expect=409)
+    assert error_code(response) == "task_blocked"
+    assert response.get_json()["error"]["details"]["blocked_by"] == ["WEB-2"]
+    body = get_task(owner, task["id"])
+    assert body["status"] == "todo" and body["completed_at"] is None
 
 
-def test_integration_assignee_notified_about_new_occurrence(api, owner, workspace, project):
-    member = api.add_member(owner, workspace["id"])
-    task = api.task(owner, project["id"], due_date="2026-03-02", assignee_id=member.id, recurrence={"frequency": "daily"})
-    member.api.post("/api/v1/notifications/read-all", expect=200)
-    complete(owner, task["id"])
-    new_id = get_task(owner, task["id"])["next_occurrence_id"]
-    unread = member.api.get("/api/v1/notifications?unread=true", expect=200).get_json()["data"]
-    about_new = [n for n in unread if n["task"] and n["task"]["id"] == new_id]
-    assert [n["kind"] for n in about_new] == ["assigned"], unread
-    assert about_new[0]["actor"]["id"] == owner.id
+def test_integration_board_drag_to_done_rejects_blocked_task(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Blocker")
+    task = api.task(owner, project["id"], title="Blocked")
+    block(owner, task["id"], blocker["id"])
+
+    response = owner.api.post(f"/api/v1/tasks/{task['id']}/reorder", {"status": "done"}, expect=409)
+    assert error_code(response) == "task_blocked"
+    assert response.get_json()["error"]["details"]["blocked_by"] == ["WEB-1"]
+    assert get_task(owner, task["id"])["status"] == "todo"
+    owner.api.post(f"/api/v1/tasks/{task['id']}/reorder", {"status": "in_review"}, expect=200)
+
+    owner.api.post(f"/api/v1/tasks/{blocker['id']}/reorder", {"status": "done"}, expect=200)
+    body = owner.api.post(f"/api/v1/tasks/{task['id']}/reorder", {"status": "done"}, expect=200).get_json()
+    assert body["status"] == "done"
 
 
-def test_integration_no_notification_for_own_completion(api, owner, workspace, project):
-    member = api.add_member(owner, workspace["id"])
-    task = api.task(member, project["id"], due_date="2026-03-02", assignee_id=member.id, recurrence={"frequency": "daily"})
-    member.api.post("/api/v1/notifications/read-all", expect=200)
-    complete(member, task["id"])
-    new_id = get_task(member, task["id"])["next_occurrence_id"]
-    assert new_id
-    unread = member.api.get("/api/v1/notifications?unread=true", expect=200).get_json()["data"]
-    assert not [n for n in unread if n["task"] and n["task"]["id"] == new_id]
+def test_integration_assignee_notified_when_last_blocker_completes(api, owner, workspace, project):
+    dev = api.add_member(owner, workspace["id"], "member")
+    first = api.task(owner, project["id"], title="First")
+    second = api.task(owner, project["id"], title="Second")
+    task = api.task(owner, project["id"], title="Waiting", assignee_id=dev.id)
+    block(owner, task["id"], first["id"])
+    block(owner, task["id"], second["id"])
+
+    owner.api.post(f"/api/v1/tasks/{first['id']}/complete", expect=200)
+    assert notifications(dev, "unblocked") == []
+    owner.api.post(f"/api/v1/tasks/{second['id']}/complete", expect=200)
+    unblocked = notifications(dev, "unblocked")
+    assert len(unblocked) == 1
+    assert unblocked[0]["task"]["id"] == task["id"]
+    assert notifications(owner, "unblocked") == []
 
 
-def test_integration_workdays_only_uses_workspace_working_days(api, owner, workspace, project):
-    friday = api.task(
-        owner, project["id"], due_date="2026-03-06", recurrence={"frequency": "daily", "workdays_only": True}
-    )
-    complete(owner, friday["id"])
-    assert next_of(owner, friday["id"])["due_date"] == "2026-03-09"  # Mon-Fri week: Friday -> Monday
-
-    owner.api.patch(
-        f"/api/v1/workspaces/{workspace['id']}/settings", {"working_days": ["sun", "mon", "tue", "wed", "thu"]}, expect=200
-    )
-    thursday = api.task(
-        owner, project["id"], due_date="2026-03-05", recurrence={"frequency": "daily", "workdays_only": True}
-    )
-    complete(owner, thursday["id"])
-    assert next_of(owner, thursday["id"])["due_date"] == "2026-03-08"  # Sun-Thu week: Thursday -> Sunday
+def test_integration_no_unblocked_notification_for_own_action(api, owner, workspace, project):
+    dev = api.add_member(owner, workspace["id"], "member")
+    blocker = api.task(owner, project["id"], title="Mine to finish")
+    task = api.task(owner, project["id"], title="Next for me", assignee_id=dev.id)
+    block(owner, task["id"], blocker["id"])
+    dev.api.post(f"/api/v1/tasks/{blocker['id']}/complete", expect=200)
+    assert get_task(dev, task["id"])["is_blocked"] is False
+    assert notifications(dev, "unblocked") == []
 
 
-def test_integration_overdue_series_catches_up_in_workspace_timezone(api, owner, frozen_clock):
-    setups = {}
-    for timezone, key in (("Asia/Tokyo", "TYO"), ("America/Toronto", "TOR")):
-        ws = api.workspace(owner, name=f"Zone {key}", timezone=timezone)
-        proj = api.project(owner, ws["id"], name=f"Ops {key}", key=key)
-        plain = api.task(owner, proj["id"], due_date="2026-02-26", recurrence={"frequency": "daily"})
-        workdays = api.task(
-            owner, proj["id"], due_date="2026-02-27", recurrence={"frequency": "daily", "workdays_only": True}
-        )
-        setups[timezone] = (proj, plain, workdays)
-    # Monday 16:00 UTC: already Tuesday in Tokyo, still Monday morning in Toronto.
-    frozen_clock.set("2026-03-02T16:00:00Z")
-    expected = {"Asia/Tokyo": "2026-03-03", "America/Toronto": "2026-03-02"}
-    for timezone, (proj, plain, workdays) in setups.items():
-        complete(owner, plain["id"])
-        complete(owner, workdays["id"])
-        assert next_of(owner, plain["id"])["due_date"] == expected[timezone], timezone
-        assert next_of(owner, workdays["id"])["due_date"] == expected[timezone], timezone
-        assert len(api.project_tasks(owner, proj["id"])) == 4  # missed days are not back-filled
+def test_integration_unblocked_by_board_drag_and_status_change(api, owner, workspace, project):
+    dev = api.add_member(owner, workspace["id"], "member")
+    dragged = api.task(owner, project["id"], title="Dragged blocker")
+    patched = api.task(owner, project["id"], title="Patched blocker")
+    t1 = api.task(owner, project["id"], title="Waits on drag", assignee_id=dev.id)
+    t2 = api.task(owner, project["id"], title="Waits on patch", assignee_id=dev.id)
+    block(owner, t1["id"], dragged["id"])
+    block(owner, t2["id"], patched["id"])
+
+    owner.api.post(f"/api/v1/tasks/{dragged['id']}/reorder", {"status": "done"}, expect=200)
+    owner.api.patch(f"/api/v1/tasks/{patched['id']}", {"status": "done"}, expect=200)
+    ids = sorted(n["task"]["id"] for n in notifications(dev, "unblocked"))
+    assert ids == sorted([t1["id"], t2["id"]])
 
 
-def test_integration_viewer_cannot_set_recurrence(api, owner, workspace, project):
+def test_integration_activity_feed_records_link_changes(api, owner, project):
+    blocker = api.task(owner, project["id"], title="Blocker")
+    task = api.task(owner, project["id"], title="Blocked")
+    block(owner, task["id"], blocker["id"])
+    assert "task.blocker_added" in feed_events(owner, project["id"], task["id"])
+    unblock(owner, task["id"], blocker["id"])
+    assert "task.blocker_removed" in feed_events(owner, project["id"], task["id"])
+
+
+def test_integration_activity_feed_records_unblocked(api, owner, workspace, project):
+    other = api.project(owner, workspace["id"], name="Platform", key="PLT")
+    blocker = api.task(owner, other["id"], title="Platform work")
+    task = api.task(owner, project["id"], title="Web work")
+    block(owner, task["id"], blocker["id"])
+    assert "task.unblocked" not in feed_events(owner, project["id"], task["id"])
+    owner.api.post(f"/api/v1/tasks/{blocker['id']}/complete", expect=200)
+    assert "task.unblocked" in feed_events(owner, project["id"], task["id"])
+
+
+def test_integration_viewer_cannot_change_links(api, owner, workspace, project):
     viewer = api.add_member(owner, workspace["id"], "viewer")
-    task = api.task(owner, project["id"], due_date="2026-03-04")
-    response = viewer.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": {"frequency": "daily"}}, expect=403)
-    assert response.get_json()["error"]["code"] == "forbidden"
-    viewer.api.post(
-        f"/api/v1/projects/{project['id']}/tasks",
-        {"title": "x", "due_date": "2026-03-04", "recurrence": {"frequency": "daily"}},
-        expect=403,
-    )
-    assert get_task(owner, task["id"])["recurrence"] is None
-    # Viewers can still read the series.
-    viewer.api.get(f"/api/v1/tasks/{task['id']}/occurrences", expect=200)
+    a = api.task(owner, project["id"], title="A")
+    b = api.task(owner, project["id"], title="B")
+    c = api.task(owner, project["id"], title="C")
+    block(owner, a["id"], b["id"])
+
+    response = block(viewer, a["id"], c["id"], expect=403)
+    assert error_code(response) == "forbidden"
+    response = unblock(viewer, a["id"], b["id"], expect=403)
+    assert error_code(response) == "forbidden"
+    body = get_task(viewer, a["id"])
+    assert blocked_by_ids(body) == [b["id"]] and body["is_blocked"] is True
 
 
-def test_integration_guest_only_in_their_projects(api, owner, workspace, project):
+def test_integration_guest_only_links_tasks_they_can_see(api, owner, workspace, project):
     guest = api.add_member(owner, workspace["id"], "guest")
     shared = api.project(owner, workspace["id"], name="Client", key="CLI")
     owner.api.post(f"/api/v1/projects/{shared['id']}/members", {"user_id": guest.id}, expect=201)
-    mine = api.task(owner, shared["id"], due_date="2026-03-04")
-    body = guest.api.patch(f"/api/v1/tasks/{mine['id']}", {"recurrence": {"frequency": "weekly"}}, expect=200).get_json()
-    assert body["recurrence"]["frequency"] == "weekly"
+    mine = api.task(owner, shared["id"], title="Client task")
+    mine_too = api.task(owner, shared["id"], title="Client prerequisite")
+    hidden = api.task(owner, project["id"], title="Internal task")
 
-    other = api.task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "daily"})
-    guest.api.patch(f"/api/v1/tasks/{other['id']}", {"recurrence": None}, expect=404)
-    response = guest.api.get(f"/api/v1/tasks/{other['id']}/occurrences", expect=404)
-    assert response.get_json()["error"]["code"] == "not_found"
+    response = block(guest, mine["id"], hidden["id"], expect=404)
+    assert error_code(response) == "not_found"
+    response = block(guest, hidden["id"], mine["id"], expect=404)
+    assert error_code(response) == "not_found"
+    body = block(guest, mine["id"], mine_too["id"]).get_json()
+    assert blocked_by_ids(body) == [mine_too["id"]]
+    assert get_task(owner, hidden["id"])["blocking"] == []
 
 
 def test_integration_archived_project_is_read_only(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "daily"})
+    a = api.task(owner, project["id"], title="A")
+    b = api.task(owner, project["id"], title="B")
+    c = api.task(owner, project["id"], title="C")
+    block(owner, a["id"], b["id"])
     owner.api.post(f"/api/v1/projects/{project['id']}/archive", expect=200)
-    response = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": None}, expect=409)
-    assert response.get_json()["error"]["code"] == "conflict"
-    owner.api.post(f"/api/v1/tasks/{task['id']}/complete", expect=409)
-    body = owner.api.get(f"/api/v1/tasks/{task['id']}/occurrences", expect=200).get_json()
-    assert [t["id"] for t in body["data"]] == [task["id"]]
-    assert get_task(owner, task["id"])["recurrence"]["frequency"] == "daily"
+
+    response = block(owner, a["id"], c["id"], expect=409)
+    assert error_code(response) == "conflict"
+    response = unblock(owner, a["id"], b["id"], expect=409)
+    assert error_code(response) == "conflict"
+    assert blocked_by_ids(get_task(owner, a["id"])) == [b["id"]]
 
 
-def test_integration_occurrences_follow_list_conventions(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    ids = [task["id"]]
-    for _ in range(4):
-        complete(owner, ids[-1])
-        ids.append(get_task(owner, ids[-1])["next_occurrence_id"])
-
-    seen, cursor = [], None
-    for _ in range(5):
-        url = f"/api/v1/tasks/{ids[2]}/occurrences?limit=2" + (f"&cursor={cursor}" if cursor else "")
-        body = owner.api.get(url, expect=200).get_json()
-        assert len(body["data"]) <= 2
-        seen += [t["id"] for t in body["data"]]
-        cursor = body["next_cursor"]
-        if cursor is None:
-            break
-    assert seen == ids
-
-    bad = owner.api.get(f"/api/v1/tasks/{ids[0]}/occurrences?cursor=not-a-cursor", expect=422)
-    assert "cursor" in field_keys(bad)
-    missing = owner.api.get("/api/v1/tasks/999999/occurrences", expect=404)
-    assert missing.get_json()["error"]["code"] == "not_found"
-    api.anonymous.get(f"/api/v1/tasks/{ids[0]}/occurrences", expect=401)
-    outsider = api.signup()
-    outsider.api.get(f"/api/v1/tasks/{ids[0]}/occurrences", expect=404)
-
-
-def test_integration_dragging_to_done_on_board_creates_occurrence(api, owner, project):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    owner.api.post(f"/api/v1/tasks/{task['id']}/reorder", {"status": "done"}, expect=200)
-    nxt = next_of(owner, task["id"])
-    assert nxt["due_date"] == "2026-03-03"
-    assert nxt["status"] == "todo"
-
-
-def test_integration_nightly_jobs_do_not_create_occurrences(app, api, owner, project, frozen_clock):
-    from teamhub.core.jobs import run_due_jobs
-
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-    for _ in range(3):
-        frozen_clock.advance(days=1)
-        with app.app_context():
-            run_due_jobs()
-    tasks = api.project_tasks(owner, project["id"])
-    assert [t["id"] for t in tasks] == [task["id"]]
-    assert tasks[0]["status"] == "todo"
-
-
-def test_integration_recurrence_persists_across_restart(api, owner, project, db_path, helpers):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "interval": 3})
-    complete(owner, task["id"])
-    second = helpers.create_app(helpers.make_config(db_path))
-    try:
-        client = second.test_client()
-        headers = {"Authorization": f"Bearer {owner.token}"}
-        body = client.get(f"/api/v1/tasks/{task['id']}", headers=headers).get_json()
-        assert body["recurrence"]["interval"] == 3
-        nxt = client.get(f"/api/v1/tasks/{body['next_occurrence_id']}", headers=headers).get_json()
-        assert nxt["due_date"] == "2026-03-23"
-        assert nxt["recurrence"]["interval"] == 3
-    finally:
-        helpers.dispose(second)
+def test_integration_error_envelopes(api, owner, project, client):
+    task = api.task(owner, project["id"])
+    response = block(owner, 999999, task["id"], expect=404)
+    assert error_code(response) == "not_found"
+    response = unblock(owner, 999999, task["id"], expect=404)
+    assert error_code(response) == "not_found"
+    response = client.post(f"/api/v1/tasks/{task['id']}/blockers", json={"task_id": task["id"]})
+    assert response.status_code == 401
+    assert error_code(response) == "unauthorized"
+    response = client.delete(f"/api/v1/tasks/{task['id']}/blockers/1")
+    assert response.status_code == 401
 
 
 def test_integration_upgrade_existing_database(tmp_path, helpers):
     """A database created before this feature is upgraded by init_db and keeps working."""
-    import json
-
     from teamhub.core.db import init_db
 
     dump = (helpers.here / "legacy_db.sql").read_text(encoding="utf-8")
@@ -435,12 +393,15 @@ def test_integration_upgrade_existing_database(tmp_path, helpers):
         tid = meta["task_id"]
         before = client.get(f"/api/v1/tasks/{tid}", headers=headers)
         assert before.status_code == 200
-        assert before.get_json()["recurrence"] is None
-        patched = client.patch(f"/api/v1/tasks/{tid}", json={"recurrence": {"frequency": "weekly"}}, headers=headers)
-        assert patched.status_code == 200, patched.get_data(as_text=True)
-        done = client.post(f"/api/v1/tasks/{tid}/complete", headers=headers).get_json()
-        nxt = client.get(f"/api/v1/tasks/{done['next_occurrence_id']}", headers=headers).get_json()
-        assert nxt["due_date"] == "2026-03-11"
+        assert before.get_json()["blocked_by"] == [] and before.get_json()["is_blocked"] is False
+        new = client.post(f"/api/v1/projects/{meta['project_id']}/tasks", json={"title": "Prerequisite"}, headers=headers)
+        assert new.status_code == 201, new.get_data(as_text=True)
+        linked = client.post(f"/api/v1/tasks/{tid}/blockers", json={"task_id": new.get_json()["id"]}, headers=headers)
+        assert linked.status_code == 201, linked.get_data(as_text=True)
+        refused = client.post(f"/api/v1/tasks/{tid}/complete", headers=headers)
+        assert refused.status_code == 409 and refused.get_json()["error"]["code"] == "task_blocked"
+        assert client.post(f"/api/v1/tasks/{new.get_json()['id']}/complete", headers=headers).status_code == 200
+        assert client.post(f"/api/v1/tasks/{tid}/complete", headers=headers).status_code == 200
         assert init_db(app) == []  # idempotent
     finally:
         helpers.dispose(app)
@@ -450,42 +411,55 @@ def test_integration_upgrade_existing_database(tmp_path, helpers):
 # ui
 # ---------------------------------------------------------------------------
 
-INDICATOR = re.compile(r"\brepeat|\brecurr|\bevery\b|↻|🔁|🔄", re.IGNORECASE)
+INDICATOR = re.compile(r"blocked|\block\b|🔒|🔐|⛔", re.IGNORECASE)
 
 
-def _page(flask_client, url: str) -> str:
-    response = flask_client.get(url)
+def _page(flask_client, url: str, **kw) -> str:
+    response = flask_client.get(url, **kw)
     assert response.status_code == 200, response.status_code
     return response.get_data(as_text=True)
 
 
-def _strip_forms(html: str) -> str:
+def _strip_scripts(html: str) -> str:
     html = re.sub(r"<script.*?</script>", "", html, flags=re.S | re.I)
-    return re.sub(r"<form.*?</form>", "", html, flags=re.S | re.I)
+    return re.sub(r"<style.*?</style>", "", html, flags=re.S | re.I)
 
 
-def test_ui_task_page_shows_recurrence(api, owner, workspace, project, client, helpers):
-    task = api.task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "interval": 2})
+def test_ui_task_page_lists_blockers(api, owner, workspace, project, client, helpers):
+    blocker = api.task(owner, project["id"], title="Legal review")
+    task = api.task(owner, project["id"], title="Publish terms")
+    block(owner, task["id"], blocker["id"])
     viewer = api.add_member(owner, workspace["id"], "viewer")
     helpers.login(client, viewer.email)
-    html = _page(client, f"/w/{workspace['id']}/tasks/{task['id']}")
-    assert INDICATOR.search(_strip_forms(html)), "no repeat indicator outside forms on the task page"
+    html = _strip_scripts(_page(client, f"/w/{workspace['id']}/tasks/{task['id']}"))
+    assert re.search(r"blocked\s+by", html, re.I), "no 'Blocked by' on the task page"
+    assert "WEB-1" in html and "Legal review" in html
+    blocker_page = _strip_scripts(_page(client, f"/w/{workspace['id']}/tasks/{blocker['id']}"))
+    assert "WEB-2" in blocker_page, "the blocker's page does not mention the task it blocks"
 
 
-def test_ui_board_shows_repeat_indicator(api, owner, workspace, project, client, helpers):
-    plain_project = api.project(owner, workspace["id"], name="Plain", key="PLN")
-    api.task(owner, plain_project["id"], title="One-off", due_date="2026-03-02")
-    api.task(owner, project["id"], title="Standup notes", due_date="2026-03-02", recurrence={"frequency": "daily"})
+def test_ui_board_shows_lock_indicator(api, owner, workspace, project, client, helpers):
+    blocker = api.task(owner, project["id"], title="Set up CI")
+    task = api.task(owner, project["id"], title="Deploy previews")
     helpers.login(client, owner.email)
-    plain = _strip_forms(_page(client, f"/w/{workspace['id']}/projects/{plain_project['id']}/board"))
-    recurring = _strip_forms(_page(client, f"/w/{workspace['id']}/projects/{project['id']}/board"))
-    assert "Standup notes" in recurring
-    assert len(INDICATOR.findall(recurring)) > len(INDICATOR.findall(plain))
+    url = f"/w/{workspace['id']}/projects/{project['id']}/board"
+    before = _strip_scripts(_page(client, url))
+    block(owner, task["id"], blocker["id"])
+    after = _strip_scripts(_page(client, url))
+    assert "Deploy previews" in after
+    assert len(INDICATOR.findall(after)) > len(INDICATOR.findall(before)), "no blocked indicator on the board"
 
 
-def test_ui_task_page_offers_recurrence_controls_to_editors(api, owner, workspace, project, client, helpers):
-    task = api.task(owner, project["id"], title="Plain task", due_date="2026-03-02")
+def test_ui_completing_blocked_task_shows_message(api, owner, workspace, project, client, helpers):
+    blocker = api.task(owner, project["id"], title="Get sign-off")
+    task = api.task(owner, project["id"], title="Launch")
+    block(owner, task["id"], blocker["id"])
     helpers.login(client, owner.email)
-    html = _page(client, f"/w/{workspace['id']}/tasks/{task['id']}")
-    forms = re.findall(r"<form.*?</form>", html, flags=re.S | re.I)
-    assert any(re.search(r"repeat|recurr|frequency", form, re.I) for form in forms), "no form to set recurrence"
+    url = f"/w/{workspace['id']}/tasks/{task['id']}"
+    plain = _strip_scripts(_page(client, url))
+    response = client.post(f"{url}/complete", follow_redirects=True)
+    assert response.status_code in (200, 409), response.status_code
+    html = _strip_scripts(response.get_data(as_text=True))
+    assert len(re.findall(r"block", html, re.I)) > len(re.findall(r"block", plain, re.I)), "no message about blockers"
+    assert html.count("WEB-1") > plain.count("WEB-1"), "the message does not name the blocking task"
+    assert get_task(owner, task["id"])["status"] == "todo"

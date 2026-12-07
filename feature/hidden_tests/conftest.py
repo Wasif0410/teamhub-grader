@@ -1,9 +1,9 @@
-"""Self-contained fixtures for the recurring-tasks acceptance tests.
+"""Self-contained fixtures for the task-dependencies acceptance tests.
 
 Everything is bootstrapped through the public HTTP API with the Flask test
 client. Only the stable entry points are imported from the app:
-``create_app``, ``teamhub.core.db.init_db``, ``teamhub.core.clock.freeze``
-and ``teamhub.core.jobs.run_due_jobs``. The app's own tests/ folder is not used.
+``create_app``, ``teamhub.core.db.init_db`` and ``teamhub.core.clock.freeze``.
+The app's own tests/ folder is not used.
 """
 
 import shutil

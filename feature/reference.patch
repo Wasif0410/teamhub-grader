@@ -1,643 +1,576 @@
 diff --git a/docs/api.md b/docs/api.md
-index c7a6662..65754fa 100644
+index c7a6662..dcdb11c 100644
 --- a/docs/api.md
 +++ b/docs/api.md
-@@ -563,6 +563,7 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
+@@ -562,7 +562,9 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
+   "assignee": {"id": 7, "name": "Bruno Lefèvre", "handle": "bruno", "email": "bruno@example.com"},
    "created_by": { ...user... }, "labels": [{"id": 2, "name": "bug", "color": "#c4320a"}],
    "due_date": "2026-03-06", "start_date": null, "estimate": 3, "position": 2048.0,
-   "overdue": false, "watcher_ids": [1, 7], "completed_at": null,
-+  "recurrence": null, "recurrence_series_id": null, "next_occurrence_id": null,
+-  "overdue": false, "watcher_ids": [1, 7], "completed_at": null,
++  "overdue": false, "watcher_ids": [1, 7],
++  "blocked_by": [{"id": 9, "key": "WEB-39", "title": "Design the login form", "status": "done"}],
++  "blocking": [15], "is_blocked": false, "completed_at": null,
    "created_at": "2026-03-02T09:00:00Z", "updated_at": "2026-03-02T09:00:00Z"
  }
  ```
-@@ -573,6 +574,10 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
+@@ -573,6 +575,8 @@ Admins or the creator; anyone may remove themselves. `204`. Event:
  - Task numbers are sequential per project and never reused.
  - `overdue` is evaluated in the workspace timezone.
  - The creator and every assignee automatically watch the task.
-+- `recurrence` is the task's [recurrence rule](#recurring-tasks) or `null`;
-+  `recurrence_series_id` is set when a task gets a rule and shared by every
-+  occurrence of the series (`null` for tasks that never had a rule);
-+  `next_occurrence_id` is the task created when this one was completed.
++- `blocked_by`: the tasks blocking this one, by id; `blocking`: ids of the
++  tasks this one blocks; `is_blocked`: whether any blocker is not done yet.
  
  Members and guests create and edit tasks in projects they can see; viewers
  are read-only. Admins delete any task, others only tasks they created.
-@@ -616,6 +621,7 @@ Invalid values are `422` on the parameter name.
- | `start_date`  | date            | no       | Not after `due_date`               |
- | `estimate`    | integer         | no       | Points, 0-1000                     |
- | `label_ids`   | list of integers| no       | Labels of the same workspace       |
-+| `recurrence`  | object or null  | no       | See [Recurring tasks](#recurring-tasks); needs `due_date` |
+@@ -646,6 +650,29 @@ all optional. The task is placed directly below `after_id` and above
+ `before_id` (both must be in the target column), or at the bottom. Positions
+ are floats with gaps; crowded columns are renumbered automatically.
  
- `201`. Event: `task.created` (`project_id`, `key`, `title`, `description`,
- `assignee_id`, `due_date`, `priority`, `status`, `label_ids`, `parent_id`
-@@ -650,6 +656,41 @@ are floats with gaps; crowded columns are renumbered automatically.
++### `POST /tasks/<id>/blockers`
++
++`{"task_id": 9}`: task 9 now blocks this task. Same permission as editing the
++task, and the blocker must be a task of the same workspace that you can see
++(any project), otherwise `404`. `422` (on `task_id`) if a task would block
++itself or the link would create a cycle; `409` if the link already exists or
++the project is archived. `201` with the updated task. Event:
++`task.blocker_added` (`project_id`, `key`, `blocker_id`, `blocker_key`).
++
++A task with open blockers cannot move to `done`, whichever way it is done
++(`PATCH`, `/complete`, `/reorder`): `409` with code `task_blocked` and
++`details.blocked_by`, the keys of the open blockers. Tasks that are already
++done stay done when a blocker is added or reopened. When the last open
++blocker of a task is completed, `task.unblocked` (`project_id`, `key`,
++`title`, `assignee_id`, `blocker_id`, `blocker_key`) is published and the
++task's assignee gets an `unblocked` notification. Deleting a task removes its
++links.
++
++### `DELETE /tasks/<id>/blockers/<blocker_id>`
++
++Removes the link. `200` with the updated task; `404` if there is no such
++link. Event: `task.blocker_removed` (same payload as `task.blocker_added`).
++
+ ### `POST /tasks/<id>/watch` and `DELETE /tasks/<id>/watch`
  
  Start or stop watching. Anyone who can see the task. Returns the task.
+@@ -730,7 +757,8 @@ bodies are truncated.
+ ## Notifications
  
-+### Recurring tasks
-+
-+`recurrence` on create or update sets a rule; `null` stops the task repeating:
-+
-+```json
-+{"frequency": "weekly", "interval": 2, "weekdays": [0, 3], "workdays_only": false, "ends_on": "2026-12-31"}
-+```
-+
-+| Field           | Notes                                                                 |
-+|-----------------|-----------------------------------------------------------------------|
-+| `frequency`     | Required: `daily`, `weekly` or `monthly`                              |
-+| `interval`      | Every N days/weeks/months, 1-365, default 1                           |
-+| `weekdays`      | Weekly only, `0` (Monday) to `6`; defaults to the due date's weekday  |
-+| `workdays_only` | Daily only: count the workspace's working days only                   |
-+| `ends_on`       | Last date an occurrence may be due on; not before the due date        |
-+
-+Responses always carry all five fields. Errors are `422` on `recurrence` or
-+`recurrence.<field>`. A recurring task must have a due date.
-+
-+When a recurring task enters `done` (update, complete or reorder), its next
-+occurrence is created with the same project, title, description, priority,
-+assignee, labels, estimate and rule, in `todo`. The due date follows the rule
-+from the previous due date (not the completion date). Monthly rules keep their
-+day of the month and clamp to short months (Jan 31, Feb 28, Mar 31). A series
-+that fell behind skips to the first scheduled date that is not before today
-+(workspace timezone). Nothing is created past `ends_on`, and completing a
-+task again after reopening it does not create another occurrence. The new
-+task publishes the usual `task.created` / `task.assigned` events. Open tasks
-+are never repeated automatically when their due date passes.
-+
-+### `GET /tasks/<id>/occurrences`
-+
-+Every task of the task's series, oldest first, paginated (just the task itself
-+if it never repeated). Anyone who can see the task.
-+
- ## Labels
+ Created for the new assignee (`assigned`), people mentioned in a comment
+-(`mentioned`) and the watchers of a completed task (`completed`). You are
++(`mentioned`), the watchers of a completed task (`completed`) and the
++assignee of a task whose last open blocker was completed (`unblocked`). You are
+ never notified about your own actions, nor about projects you cannot see.
  
- Labels belong to the workspace: `{"id", "name", "color", "workspace_id", "created_at"}`.
-diff --git a/teamhub/modules/tasks/__init__.py b/teamhub/modules/tasks/__init__.py
-index 9a8369c..a3d61c3 100644
---- a/teamhub/modules/tasks/__init__.py
-+++ b/teamhub/modules/tasks/__init__.py
-@@ -8,12 +8,14 @@ from .api import bp as api_bp
- from .handlers import subscribe_handlers
- from .migrations import MIGRATIONS
- from .policies import register_policies
-+from .recurrence import describe as describe_recurrence
- from .views import bp as views_bp
+ ### `GET /notifications`
+diff --git a/teamhub/modules/activity/templates/activity/feed.html b/teamhub/modules/activity/templates/activity/feed.html
+index 02f69dc..4b190d6 100644
+--- a/teamhub/modules/activity/templates/activity/feed.html
++++ b/teamhub/modules/activity/templates/activity/feed.html
+@@ -14,7 +14,7 @@
+             <span class="avatar avatar-sm">{{ entry.actor.initials if entry.actor else "·" }}</span>
+             <span>
+               <strong>{{ entry.actor.name if entry.actor else t("activity.system") }}</strong>
+-              {{ t("activity.events." ~ entry.event.replace(".", "_"), task=entry.data.get("key", ""), name=entry.data.get("name", "")) }}
++              {{ t("activity.events." ~ entry.event.replace(".", "_"), task=entry.data.get("key", ""), name=entry.data.get("name", ""), blocker=entry.data.get("blocker_key", "")) }}
+               <span class="muted">{{ entry.created_at|localtime }}</span>
+             </span>
+           </li>
+diff --git a/teamhub/modules/notifications/__init__.py b/teamhub/modules/notifications/__init__.py
+index c5c7f9f..3182f76 100644
+--- a/teamhub/modules/notifications/__init__.py
++++ b/teamhub/modules/notifications/__init__.py
+@@ -1,4 +1,4 @@
+-"""Notifications: in-app alerts for assignments, mentions and completed tasks."""
++"""Notifications: in-app alerts for assignments, mentions, completed and unblocked tasks."""
  
+ from typing import Any
  
+@@ -22,6 +22,7 @@ def _unread_context() -> dict[str, Any]:
  def register(app: Flask) -> None:
-     register_policies()
-     subscribe_handlers()
-+    app.jinja_env.filters["recurrence"] = describe_recurrence
+     events.subscribe("task.assigned", service.on_task_assigned)
+     events.subscribe("task.completed", service.on_task_completed)
++    events.subscribe("task.unblocked", service.on_task_unblocked)
+     events.subscribe("comment.created", service.on_comment_created)
+     app.context_processor(_unread_context)
+ 
+diff --git a/teamhub/modules/notifications/models.py b/teamhub/modules/notifications/models.py
+index 10ab651..74871f8 100644
+--- a/teamhub/modules/notifications/models.py
++++ b/teamhub/modules/notifications/models.py
+@@ -13,7 +13,8 @@ from teamhub.modules.tasks.models import Task
+ ASSIGNED = "assigned"
+ MENTIONED = "mentioned"
+ COMPLETED = "completed"
+-KINDS = (ASSIGNED, MENTIONED, COMPLETED)
++UNBLOCKED = "unblocked"
++KINDS = (ASSIGNED, MENTIONED, COMPLETED, UNBLOCKED)
  
  
- MODULE = ModuleSpec(
+ class Notification(Base):
+diff --git a/teamhub/modules/notifications/service.py b/teamhub/modules/notifications/service.py
+index 4f750d8..be66d80 100644
+--- a/teamhub/modules/notifications/service.py
++++ b/teamhub/modules/notifications/service.py
+@@ -2,7 +2,8 @@
+ 
+ * ``assigned``  - the new assignee of a task;
+ * ``mentioned`` - people @mentioned in a comment;
+-* ``completed`` - watchers of a task that was marked done.
++* ``completed`` - watchers of a task that was marked done;
++* ``unblocked`` - the assignee of a task whose last open blocker was completed.
+ 
+ Nobody is notified about their own actions, and only people who can still
+ see the task's project are notified. Lists only include workspaces the user
+@@ -22,7 +23,7 @@ from teamhub.modules.projects import service as projects
+ from teamhub.modules.tasks import service as tasks
+ from teamhub.modules.workspaces.models import Membership, Workspace
+ 
+-from .models import ASSIGNED, COMPLETED, MENTIONED, Notification
++from .models import ASSIGNED, COMPLETED, MENTIONED, UNBLOCKED, Notification
+ 
+ 
+ def notify(
+@@ -68,6 +69,10 @@ def on_task_completed(event: Event) -> None:
+     notify(tasks.watcher_ids(event.entity_id), event, COMPLETED, event.entity_id)
+ 
+ 
++def on_task_unblocked(event: Event) -> None:
++    notify([event.data["assignee_id"]], event, UNBLOCKED, event.entity_id)
++
++
+ # -- reading ---------------------------------------------------------------------------
+ 
+ 
 diff --git a/teamhub/modules/tasks/api.py b/teamhub/modules/tasks/api.py
-index 53300d3..3db7dbd 100644
+index 53300d3..c91e64d 100644
 --- a/teamhub/modules/tasks/api.py
 +++ b/teamhub/modules/tasks/api.py
-@@ -2,7 +2,7 @@
+@@ -1,4 +1,4 @@
+-"""Tasks JSON API: tasks, board ordering, bulk updates, watchers and labels."""
++"""Tasks JSON API: tasks, board ordering, blockers, watchers and labels."""
  
  from flask import Blueprint, request
  
--from teamhub.core.pagination import paginate_request
-+from teamhub.core.pagination import SortKey, paginate_request
- from teamhub.core.security import api_auth_required, current_user
- from teamhub.core.validation import json_body
+@@ -8,7 +8,7 @@ from teamhub.core.validation import json_body
  from teamhub.modules.projects import service as projects
-@@ -89,6 +89,13 @@ def reopen_task(task_id: int):
-     return serializers.task(service.reopen_task(current_user(), _load(task_id)))
+ from teamhub.modules.workspaces import service as workspaces
+ 
+-from . import labels, serializers, service
++from . import blockers, labels, serializers, service
+ from .models import Task
+ 
+ bp = Blueprint("tasks_api", __name__, url_prefix="/api/v1")
+@@ -107,6 +107,18 @@ def unwatch_task(task_id: int):
+     return serializers.task(service.unwatch_task(current_user(), _load(task_id)))
  
  
-+@bp.get("/tasks/<int:task_id>/occurrences")
++@bp.post("/tasks/<int:task_id>/blockers")
 +@api_auth_required
-+def list_occurrences(task_id: int):
-+    query = service.occurrences_query(current_user(), _load(task_id))
-+    return _list_response(query, [SortKey(Task.id, "id")], False)
++def add_blocker(task_id: int):
++    return serializers.task(blockers.add_blocker(current_user(), _load(task_id), json_body())), 201
 +
 +
- @bp.post("/tasks/<int:task_id>/reorder")
- @api_auth_required
- def reorder_task(task_id: int):
++@bp.delete("/tasks/<int:task_id>/blockers/<int:blocker_id>")
++@api_auth_required
++def remove_blocker(task_id: int, blocker_id: int):
++    return serializers.task(blockers.remove_blocker(current_user(), _load(task_id), blocker_id))
++
++
+ # -- labels -------------------------------------------------------------------------
+ 
+ 
+diff --git a/teamhub/modules/tasks/blockers.py b/teamhub/modules/tasks/blockers.py
+new file mode 100644
+index 0000000..0de3160
+--- /dev/null
++++ b/teamhub/modules/tasks/blockers.py
+@@ -0,0 +1,125 @@
++"""Task dependencies: "this task is blocked by that one".
++
++A task cannot move to ``done`` while one of its blockers is still open. Every
++status change goes through ``service._apply_changes``, which calls
++``ensure_can_complete``, so the rule holds for the edit form, the complete
++endpoint and board drag and drop alike. Tasks that are already done are left
++alone when a blocker is added or reopened later.
++
++Links stay within a workspace and never form a cycle. Events, all about the
++blocked task:
++
++* ``task.blocker_added`` / ``task.blocker_removed`` (``project_id``, ``key``,
++  ``blocker_id``, ``blocker_key``);
++* ``task.unblocked`` (``project_id``, ``key``, ``title``, ``assignee_id``,
++  ``blocker_id``, ``blocker_key``) when its last open blocker is completed.
++"""
++
++from collections.abc import Mapping
++from typing import Any
++
++from teamhub.core import events, permissions
++from teamhub.core.db import session
++from teamhub.core.errors import Conflict, NotFound, ValidationError
++from teamhub.core.events import Event
++from teamhub.core.validation import Validator
++from teamhub.modules.accounts.models import User
++from teamhub.modules.projects import service as projects
++
++from .models import Task
++
++
++def ensure_can_complete(task: Task) -> None:
++    """Raise ``Conflict`` (``task_blocked``) if ``task`` has open blockers."""
++    keys = [blocker.key for blocker in task.open_blockers]
++    if keys:
++        raise Conflict(
++            f"{task.key} is blocked by {', '.join(keys)}. Complete those tasks first.",
++            code="task_blocked",
++            details={"blocked_by": keys},
++        )
++
++
++def _publish(event_name: str, task: Task, actor_id: int | None, blocker: Task, **data: Any) -> None:
++    events.publish(
++        event_name,
++        workspace_id=task.workspace_id,
++        actor_id=actor_id,
++        entity_type="task",
++        entity_id=task.id,
++        data={
++            "project_id": task.project_id,
++            "key": task.key,
++            "blocker_id": blocker.id,
++            "blocker_key": blocker.key,
++            **data,
++        },
++    )
++
++
++def _visible_task(actor: User, workspace_id: int, task_id: int) -> Task:
++    other = session.get(Task, task_id)
++    if other is None or other.workspace_id != workspace_id or not projects.can_view_project(actor, other.project):
++        raise NotFound("Task not found.")
++    return other
++
++
++def _depends_on(task: Task, target: Task) -> bool:
++    """Whether ``task`` is (directly or transitively) blocked by ``target``."""
++    seen: set[int] = set()
++    stack = [task]
++    while stack:
++        current = stack.pop()
++        for blocker in current.blockers:
++            if blocker.id == target.id:
++                return True
++            if blocker.id not in seen:
++                seen.add(blocker.id)
++                stack.append(blocker)
++    return False
++
++
++def _check_editable(actor: User, task: Task) -> None:
++    projects.ensure_active(task.project)
++    permissions.require(actor, "task.edit", task)
++
++
++def add_blocker(actor: User, task: Task, data: Mapping[str, Any]) -> Task:
++    """Mark ``task`` as blocked by the task ``data["task_id"]``."""
++    _check_editable(actor, task)
++    v = Validator(data)
++    v.reject_unknown(("task_id",))
++    blocker_id = v.integer("task_id", required=True, min_value=1)
++    v.check()
++    blocker = _visible_task(actor, task.workspace_id, blocker_id)
++    if blocker.id == task.id:
++        raise ValidationError.for_field("task_id", "a task cannot block itself")
++    if blocker in task.blockers:
++        raise Conflict(f"{task.key} is already blocked by {blocker.key}.")
++    if _depends_on(blocker, task):
++        raise ValidationError.for_field("task_id", f"{blocker.key} already depends on {task.key}")
++    task.blockers.append(blocker)
++    session.flush()
++    _publish("task.blocker_added", task, actor.id, blocker)
++    return task
++
++
++def remove_blocker(actor: User, task: Task, blocker_id: int) -> Task:
++    _check_editable(actor, task)
++    blocker = next((b for b in task.blockers if b.id == blocker_id), None)
++    if blocker is None or not projects.can_view_project(actor, blocker.project):
++        raise NotFound("This task is not blocked by that task.")
++    task.blockers.remove(blocker)
++    session.flush()
++    _publish("task.blocker_removed", task, actor.id, blocker)
++    return task
++
++
++def release_blocked_tasks(event: Event) -> None:
++    """After a task is completed, announce the tasks it was the last open blocker of."""
++    blocker = session.get(Task, event.entity_id)
++    if blocker is None:
++        return
++    for task in sorted(blocker.blocking, key=lambda t: t.id):
++        if not task.is_done and not task.is_blocked:
++            _publish("task.unblocked", task, event.actor_id, blocker, title=task.title, assignee_id=task.assignee_id)
+diff --git a/teamhub/modules/tasks/handlers.py b/teamhub/modules/tasks/handlers.py
+index 2f4a85d..ece803a 100644
+--- a/teamhub/modules/tasks/handlers.py
++++ b/teamhub/modules/tasks/handlers.py
+@@ -3,7 +3,7 @@
+ from teamhub.core import events
+ from teamhub.core.events import Event
+ 
+-from . import service
++from . import blockers, service
+ 
+ 
+ def drop_watchers(event: Event) -> None:
+@@ -13,3 +13,4 @@ def drop_watchers(event: Event) -> None:
+ 
+ def subscribe_handlers() -> None:
+     events.subscribe("member.removed", drop_watchers)
++    events.subscribe("task.completed", blockers.release_blocked_tasks)
 diff --git a/teamhub/modules/tasks/migrations.py b/teamhub/modules/tasks/migrations.py
-index 20274bf..435a64f 100644
+index 20274bf..34644e8 100644
 --- a/teamhub/modules/tasks/migrations.py
 +++ b/teamhub/modules/tasks/migrations.py
-@@ -81,4 +81,17 @@ MIGRATIONS = [
+@@ -81,4 +81,18 @@ MIGRATIONS = [
              """
          ),
      ),
 +    Migration(
-+        id="tasks_0005_recurrence",
-+        description="Recurring tasks: rule, series and the link to the next occurrence",
++        id="tasks_0005_blockers",
++        description="Task dependencies (blocked by)",
 +        up=sql(
 +            """
-+            ALTER TABLE tasks ADD COLUMN recurrence JSON;
-+            ALTER TABLE tasks ADD COLUMN recurrence_anchor_day INTEGER;
-+            ALTER TABLE tasks ADD COLUMN recurrence_series_id INTEGER;
-+            ALTER TABLE tasks ADD COLUMN next_occurrence_id INTEGER REFERENCES tasks (id) ON DELETE SET NULL;
-+            CREATE INDEX ix_tasks_recurrence_series_id ON tasks (recurrence_series_id)
++            CREATE TABLE task_blockers (
++                task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
++                blocker_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
++                PRIMARY KEY (task_id, blocker_id)
++            );
++            CREATE INDEX ix_task_blockers_blocker_id ON task_blockers (blocker_id)
 +            """
 +        ),
 +    ),
  ]
 diff --git a/teamhub/modules/tasks/models.py b/teamhub/modules/tasks/models.py
-index 3b20c98..16bbe99 100644
+index 3b20c98..e86f68d 100644
 --- a/teamhub/modules/tasks/models.py
 +++ b/teamhub/modules/tasks/models.py
-@@ -1,8 +1,9 @@
- """Task models: tasks, workspace labels and task watchers."""
+@@ -1,4 +1,4 @@
+-"""Task models: tasks, workspace labels and task watchers."""
++"""Task models: tasks, workspace labels, task watchers and blockers."""
  
  from datetime import date, datetime
-+from typing import Any
  
--from sqlalchemy import Column, Date, Float, ForeignKey, Index, String, Table, Text, UniqueConstraint
-+from sqlalchemy import JSON, Column, Date, Float, ForeignKey, Index, String, Table, Text, UniqueConstraint
- from sqlalchemy.orm import Mapped, mapped_column, relationship
+@@ -28,6 +28,14 @@ task_labels = Table(
+     Column("label_id", ForeignKey("labels.id", ondelete="CASCADE"), primary_key=True, index=True),
+ )
  
- from teamhub.core import clock
-@@ -66,6 +67,13 @@ class Task(Base):
-     estimate: Mapped[int | None]
-     position: Mapped[float] = mapped_column(Float, default=0.0)
-     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
-+    # Recurrence: the normalized rule (see ``recurrence.py``), the day of month
-+    # monthly rules aim for, the series every occurrence belongs to (the id of
-+    # its first task) and, once completed, the occurrence created from it.
-+    recurrence: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-+    recurrence_anchor_day: Mapped[int | None]
-+    recurrence_series_id: Mapped[int | None] = mapped_column(index=True)
-+    next_occurrence_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
-     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=clock.now)
-     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=clock.now, onupdate=clock.now)
++# "blocker_id blocks task_id": the task cannot be completed while the blocker is open.
++task_blockers = Table(
++    "task_blockers",
++    Base.metadata,
++    Column("task_id", ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True),
++    Column("blocker_id", ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True, index=True),
++)
++
  
-@@ -82,6 +90,10 @@ class Task(Base):
-         """Human-readable key such as ``WEB-42``."""
-         return f"{self.project.key}-{self.number}"
+ class Label(Base):
+     __tablename__ = "labels"
+@@ -76,6 +84,18 @@ class Task(Base):
+     watchers: Mapped[list["TaskWatcher"]] = relationship(
+         back_populates="task", cascade="all, delete-orphan", passive_deletes=True
+     )
++    blockers: Mapped[list["Task"]] = relationship(
++        secondary=task_blockers,
++        primaryjoin=lambda: Task.id == task_blockers.c.task_id,
++        secondaryjoin=lambda: Task.id == task_blockers.c.blocker_id,
++        back_populates="blocking",
++    )
++    blocking: Mapped[list["Task"]] = relationship(
++        secondary=task_blockers,
++        primaryjoin=lambda: Task.id == task_blockers.c.blocker_id,
++        secondaryjoin=lambda: Task.id == task_blockers.c.task_id,
++        back_populates="blockers",
++    )
+ 
+     @property
+     def key(self) -> str:
+@@ -103,6 +123,15 @@ class Task(Base):
+     def watcher_ids(self) -> list[int]:
+         return sorted(w.user_id for w in self.watchers)
  
 +    @property
-+    def is_recurring(self) -> bool:
-+        return self.recurrence is not None
++    def open_blockers(self) -> list["Task"]:
++        """Blockers that are not done yet, by id."""
++        return sorted((t for t in self.blockers if not t.is_done), key=lambda t: t.id)
 +
-     @property
-     def is_done(self) -> bool:
-         return self.status == DONE
-diff --git a/teamhub/modules/tasks/recurrence.py b/teamhub/modules/tasks/recurrence.py
-new file mode 100644
-index 0000000..8439f32
---- /dev/null
-+++ b/teamhub/modules/tasks/recurrence.py
-@@ -0,0 +1,189 @@
-+"""Recurrence rules for repeating tasks.
++    @property
++    def is_blocked(self) -> bool:
++        return any(not t.is_done for t in self.blockers)
 +
-+A rule is stored on the task in normalized form::
-+
-+    {"frequency": "weekly", "interval": 2, "weekdays": [0, 3],
-+     "workdays_only": false, "ends_on": "2026-12-31"}
-+
-+* ``daily``: every ``interval`` days; with ``workdays_only`` the interval
-+  counts the workspace's working days only.
-+* ``weekly``: on each of ``weekdays`` (0 = Monday) every ``interval`` weeks.
-+  Without weekdays the rule repeats on the weekday of the due date.
-+* ``monthly``: every ``interval`` months on the anchor day of the month (the
-+  day of the due date when the rule was set), clamped to the month's length.
-+
-+Occurrences are scheduled from the previous due date, never from the
-+completion date. A series that fell behind catches up: the next due date is
-+the first scheduled date that is not before today (workspace timezone).
-+"""
-+
-+import calendar
-+from collections.abc import Iterable, Mapping
-+from datetime import date, timedelta
-+from typing import Any
-+
-+from teamhub.core import i18n, timeutil
-+from teamhub.core.validation import Validator
-+
-+DAILY = "daily"
-+WEEKLY = "weekly"
-+MONTHLY = "monthly"
-+FREQUENCIES = (DAILY, WEEKLY, MONTHLY)
-+RULE_FIELDS = ("frequency", "interval", "weekdays", "workdays_only", "ends_on")
-+MAX_INTERVAL = 365
-+FIELD = "recurrence"
-+
-+
-+def parse(raw: Any) -> tuple[dict[str, Any] | None, dict[str, str]]:
-+    """Validate a rule from a request; returns ``(rule, errors)``.
-+
-+    The rule still has to be completed against the due date with
-+    ``normalize``. ``None`` (no recurrence) is a valid value.
-+    """
-+    if raw is None:
-+        return None, {}
-+    if not isinstance(raw, Mapping):
-+        return None, {FIELD: "must be an object or null"}
-+    v = Validator(raw)
-+    v.reject_unknown(RULE_FIELDS)
-+    frequency = v.choice("frequency", FREQUENCIES, required=True)
-+    interval = v.integer("interval", default=1, min_value=1, max_value=MAX_INTERVAL)
-+    weekdays = _weekdays(v)
-+    workdays_only = v.boolean("workdays_only", default=False)
-+    ends_on = v.date("ends_on")
-+    if weekdays and frequency in (DAILY, MONTHLY):
-+        v.add_error("weekdays", "is only allowed for weekly recurrence")
-+    if workdays_only and frequency in (WEEKLY, MONTHLY):
-+        v.add_error("workdays_only", "is only allowed for daily recurrence")
-+    if v.errors:
-+        return None, {f"{FIELD}.{name}": message for name, message in v.errors.items()}
-+    rule = {
-+        "frequency": frequency,
-+        "interval": interval,
-+        "weekdays": weekdays or [],
-+        "workdays_only": bool(workdays_only),
-+        "ends_on": ends_on,
-+    }
-+    return rule, {}
-+
-+
-+def _weekdays(v: Validator) -> list[int]:
-+    value = v.data.get("weekdays")
-+    if value is None:
-+        return []
-+    if not isinstance(value, list) or not all(isinstance(d, int) and not isinstance(d, bool) for d in value):
-+        v.add_error("weekdays", "must be a list of weekday numbers (0 = Monday ... 6 = Sunday)")
-+        return []
-+    if any(d < 0 or d > 6 for d in value):
-+        v.add_error("weekdays", "must only contain numbers from 0 (Monday) to 6 (Sunday)")
-+        return []
-+    return sorted(set(value))
-+
-+
-+def normalize(rule: Mapping[str, Any], due_date: date) -> tuple[dict[str, Any] | None, dict[str, str]]:
-+    """Complete a parsed rule for a task due on ``due_date`` (JSON-ready)."""
-+    ends_on = rule["ends_on"]
-+    if isinstance(ends_on, str):
-+        ends_on = timeutil.parse_date(ends_on)
-+    if ends_on is not None and ends_on < due_date:
-+        return None, {f"{FIELD}.ends_on": "must not be before the due date"}
-+    weekdays = list(rule["weekdays"])
-+    if rule["frequency"] == WEEKLY and not weekdays:
-+        weekdays = [due_date.weekday()]
-+    return {
-+        "frequency": rule["frequency"],
-+        "interval": rule["interval"],
-+        "weekdays": weekdays,
-+        "workdays_only": rule["workdays_only"],
-+        "ends_on": timeutil.date_isoformat(ends_on),
-+    }, {}
-+
-+
-+# --------------------------------------------------------------------------
-+# Scheduling
-+# --------------------------------------------------------------------------
-+
-+
-+def _add_months(day: date, months: int, anchor_day: int) -> date:
-+    index = day.year * 12 + day.month - 1 + months
-+    year, month = divmod(index, 12)
-+    month += 1
-+    return date(year, month, min(anchor_day, calendar.monthrange(year, month)[1]))
-+
-+
-+def _next_weekly(day: date, weekdays: list[int], interval: int) -> date:
-+    later_this_week = [d for d in weekdays if d > day.weekday()]
-+    if later_this_week:
-+        return day + timedelta(days=later_this_week[0] - day.weekday())
-+    monday = day - timedelta(days=day.weekday()) + timedelta(weeks=interval)
-+    return monday + timedelta(days=weekdays[0])
-+
-+
-+def step(rule: Mapping[str, Any], day: date, *, anchor_day: int, working_days: Iterable[int]) -> date:
-+    """The scheduled date that follows ``day``."""
-+    interval = rule["interval"]
-+    if rule["frequency"] == DAILY:
-+        if rule["workdays_only"]:
-+            return timeutil.add_working_days(day, interval, working_days)
-+        return day + timedelta(days=interval)
-+    if rule["frequency"] == WEEKLY:
-+        return _next_weekly(day, rule["weekdays"] or [day.weekday()], interval)
-+    return _add_months(day, interval, anchor_day)
-+
-+
-+def next_due_date(
-+    rule: Mapping[str, Any],
-+    due_date: date,
-+    *,
-+    anchor_day: int | None,
-+    working_days: Iterable[int],
-+    today: date,
-+) -> date | None:
-+    """Due date of the occurrence after one due on ``due_date``; ``None`` once the series has ended."""
-+    working_days = tuple(working_days)
-+    anchor = anchor_day or due_date.day
-+    ends_on = timeutil.parse_date(rule["ends_on"]) if rule.get("ends_on") else None
-+    candidate = step(rule, due_date, anchor_day=anchor, working_days=working_days)
-+    while candidate < today and (ends_on is None or candidate <= ends_on):
-+        candidate = step(rule, candidate, anchor_day=anchor, working_days=working_days)
-+    if ends_on is not None and candidate > ends_on:
-+        return None
-+    return candidate
-+
-+
-+def from_form(form: Any) -> dict[str, Any] | None:
-+    """The rule posted by the task page's repeat form (``None`` stops repeating)."""
-+    frequency = (form.get("frequency") or "").strip()
-+    if not frequency:
-+        return None
-+    rule: dict[str, Any] = {"frequency": frequency, "interval": form.get("interval") or 1}
-+    if frequency == WEEKLY:
-+        rule["weekdays"] = [int(day) for day in form.getlist("weekdays") if day.isdigit()]
-+    if frequency == DAILY:
-+        rule["workdays_only"] = form.get("workdays_only") in ("1", "on", "true")
-+    rule["ends_on"] = form.get("ends_on") or None
-+    return rule
-+
-+
-+# --------------------------------------------------------------------------
-+# Display
-+# --------------------------------------------------------------------------
-+
-+
-+def describe(rule: Mapping[str, Any] | None) -> str:
-+    """Short human description such as "Repeats every 2 weeks on Mon, Thu"."""
-+    if not rule:
-+        return ""
-+    interval, frequency = rule["interval"], rule["frequency"]
-+    if interval == 1:
-+        text = i18n.t(f"recurrence.every_{frequency}")
-+    else:
-+        text = i18n.t(f"recurrence.every_n_{frequency}", n=interval)
-+    if frequency == WEEKLY and rule.get("weekdays"):
-+        names = ", ".join(i18n.t(f"weekdays.{timeutil.WEEKDAYS[d]}") for d in rule["weekdays"])
-+        text = i18n.t("recurrence.on_days", rule=text, days=names)
-+    if rule.get("workdays_only"):
-+        text = i18n.t("recurrence.workdays_only", rule=text)
-+    if rule.get("ends_on"):
-+        text = i18n.t("recurrence.until", rule=text, date=rule["ends_on"])
-+    return text
+     def is_overdue(self, today: date) -> bool:
+         return self.due_date is not None and not self.is_done and self.due_date < today
+ 
 diff --git a/teamhub/modules/tasks/serializers.py b/teamhub/modules/tasks/serializers.py
-index a82106d..5a7f67a 100644
+index a82106d..6559998 100644
 --- a/teamhub/modules/tasks/serializers.py
 +++ b/teamhub/modules/tasks/serializers.py
-@@ -39,6 +39,9 @@ def task(t: Task, *, today: date | None = None) -> dict[str, Any]:
+@@ -17,6 +17,10 @@ def label_detail(lbl: Label) -> dict[str, Any]:
+     return {**label(lbl), "workspace_id": lbl.workspace_id, "created_at": timeutil.isoformat(lbl.created_at)}
+ 
+ 
++def task_ref(t: Task) -> dict[str, Any]:
++    return {"id": t.id, "key": t.key, "title": t.title, "status": t.status}
++
++
+ def task(t: Task, *, today: date | None = None) -> dict[str, Any]:
+     """A task; ``overdue`` is evaluated in the workspace timezone unless ``today`` is given."""
+     today = today or t.project.workspace.today()
+@@ -39,6 +43,9 @@ def task(t: Task, *, today: date | None = None) -> dict[str, Any]:
          "position": t.position,
          "overdue": t.is_overdue(today),
          "watcher_ids": t.watcher_ids,
-+        "recurrence": dict(t.recurrence) if t.recurrence is not None else None,
-+        "recurrence_series_id": t.recurrence_series_id,
-+        "next_occurrence_id": t.next_occurrence_id,
++        "blocked_by": [task_ref(b) for b in sorted(t.blockers, key=lambda b: b.id)],
++        "blocking": sorted(b.id for b in t.blocking),
++        "is_blocked": t.is_blocked,
          "completed_at": timeutil.isoformat(t.completed_at),
          "created_at": timeutil.isoformat(t.created_at),
          "updated_at": timeutil.isoformat(t.updated_at),
 diff --git a/teamhub/modules/tasks/service.py b/teamhub/modules/tasks/service.py
-index faee960..417e2cb 100644
+index faee960..4956fa1 100644
 --- a/teamhub/modules/tasks/service.py
 +++ b/teamhub/modules/tasks/service.py
-@@ -7,6 +7,9 @@ value of each field and publishes the events other modules rely on:
+@@ -7,6 +7,8 @@ value of each field and publishes the events other modules rely on:
  * ``task.assigned`` when the assignee changes (also on creation);
  * ``task.completed`` / ``task.reopened`` when a task enters or leaves ``done``.
  
-+Completing a recurring task creates its next occurrence with ``create_task``,
-+so the new task publishes the usual ``task.created`` / ``task.assigned``.
++A task with open blockers cannot enter ``done`` (see ``blockers``).
 +
  Tasks in projects the user cannot see are reported as missing (``NotFound``).
  """
  
-@@ -30,7 +33,7 @@ from teamhub.modules.projects.models import Project
+@@ -30,7 +32,7 @@ from teamhub.modules.projects.models import Project
  from teamhub.modules.workspaces import service as workspaces
  from teamhub.modules.workspaces.models import Workspace
  
 -from . import filters, labels, ordering
-+from . import filters, labels, ordering, recurrence
++from . import blockers, filters, labels, ordering
  from .models import DONE, OPEN_STATUSES, PRIORITIES, STATUSES, TODO, Label, Task, TaskWatcher
  
  FIELDS = (
-@@ -43,6 +46,7 @@ FIELDS = (
-     "start_date",
-     "estimate",
-     "label_ids",
-+    "recurrence",
- )
- TITLE_MAX_LENGTH = 200
- DESCRIPTION_MAX_LENGTH = 20000
-@@ -188,6 +192,11 @@ def _read_fields(v: Validator, *, creating: bool) -> dict[str, Any]:
-             new[name] = v.date(name)
-     if v.has("label_ids"):
-         new["label_ids"] = [] if v.data["label_ids"] is None else v.integer_list("label_ids", required=True)
-+    if v.has("recurrence"):
-+        rule, errors = recurrence.parse(v.data["recurrence"])
-+        for name, message in errors.items():
-+            v.add_error(name, message)
-+        new["recurrence"] = rule
-     return new
- 
- 
-@@ -204,11 +213,30 @@ def _check_references(project: Project, task: Task | None, new: dict[str, Any])
-     due = new["due_date"] if "due_date" in new else (task.due_date if task else None)
-     if start is not None and due is not None and start > due:
-         raise ValidationError.for_field("start_date", "must not be after the due date")
-+    _check_recurrence(task, new, due)
-     if "label_ids" in new:
-         return sorted(labels.resolve_labels(project.workspace_id, new.pop("label_ids")), key=lambda lbl: lbl.name)
-     return None
- 
- 
-+def _check_recurrence(task: Task | None, new: dict[str, Any], due: date | None) -> None:
-+    """A recurring task needs a due date, on or before the rule's end date."""
-+    if "recurrence" in new:
-+        if new["recurrence"] is None:
-+            return
-+        if due is None:
-+            raise ValidationError.for_field("recurrence", "requires a due date")
-+        new["recurrence"], errors = recurrence.normalize(new["recurrence"], due)
-+        if errors:
-+            raise ValidationError.for_fields(errors)
-+    elif task is not None and task.recurrence is not None and "due_date" in new:
-+        ends_on = task.recurrence.get("ends_on")
-+        if due is None:
-+            raise ValidationError.for_field("due_date", "is required while the task repeats")
-+        if ends_on is not None and due.isoformat() > ends_on:
-+            raise ValidationError.for_field("due_date", "must not be after the end of the recurrence")
-+
-+
- # --------------------------------------------------------------------------
- # Changes and events
- # --------------------------------------------------------------------------
-@@ -268,6 +296,10 @@ def _apply_changes(
-         task.position = position
-     if "assignee_id" in changes and task.assignee_id is not None:
-         add_watcher(task, task.assignee_id)
-+    if task.recurrence is not None:
-+        task.recurrence_series_id = task.recurrence_series_id or task.id
-+        if "due_date" in changes or task.recurrence_anchor_day is None:
-+            task.recurrence_anchor_day = task.due_date.day
-     session.flush()
-     if not changes:
-         return changes
-@@ -284,6 +316,7 @@ def _apply_changes(
-         )
-     if "status" in changes and task.status == DONE:
-         _publish("task.completed", task, actor.id, title=task.title, assignee_id=task.assignee_id)
-+        schedule_next_occurrence(actor, task)
-     elif "status" in changes and old_status == DONE:
-         _publish("task.reopened", task, actor.id, title=task.title)
-     return changes
-@@ -326,6 +359,7 @@ def create_task(actor: User, project: Project, data: Mapping[str, Any]) -> Task:
-         created_by_id=actor.id,
-         position=ordering.end_position(project.id, status),
-         completed_at=clock.now() if status == DONE else None,
-+        recurrence=new.get("recurrence"),
-     )
-     task.labels = labels_to_set
-     session.add(task)
-@@ -333,6 +367,10 @@ def create_task(actor: User, project: Project, data: Mapping[str, Any]) -> Task:
-     if task.assignee_id is not None:
-         add_watcher(task, task.assignee_id)
-     session.flush()
-+    if task.recurrence is not None:
-+        task.recurrence_series_id = task.id
-+        task.recurrence_anchor_day = task.due_date.day
-+        session.flush()
- 
-     _publish(
-         "task.created",
-@@ -382,6 +420,54 @@ def reopen_task(actor: User, task: Task) -> Task:
-     return update_task(actor, task, {"status": TODO})
- 
- 
-+def schedule_next_occurrence(actor: User, task: Task) -> Task | None:
-+    """Create the occurrence that follows a completed recurring task.
-+
-+    Runs once per task: reopening and completing again does not create a
-+    second occurrence. Nothing is created once the series has ended. The
-+    assignee is kept if they can still be assigned to the project.
-+    """
-+    if task.recurrence is None or task.due_date is None or task.next_occurrence_id is not None:
-+        return None
-+    workspace = task.project.workspace
-+    due = recurrence.next_due_date(
-+        task.recurrence,
-+        task.due_date,
-+        anchor_day=task.recurrence_anchor_day,
-+        working_days=workspace.working_day_numbers,
-+        today=workspace.today(),
+@@ -134,7 +136,11 @@ def project_tasks_query(actor: User, project: Project, args: Mapping[str, Any])
+     permissions.require(actor, "project.view", project)
+     task_filters = filters.parse_filters(args)
+     keys, descending = filters.sort_keys(args.get("sort"))
+-    query = select(Task).where(Task.project_id == project.id).options(selectinload(Task.labels))
++    query = (
++        select(Task)
++        .where(Task.project_id == project.id)
++        .options(selectinload(Task.labels), selectinload(Task.blockers))
 +    )
-+    if due is None:
-+        return None
-+    assignee_id = task.assignee_id
-+    if assignee_id is not None and not can_be_assigned(accounts.get_user(assignee_id), task.project):
-+        assignee_id = None
-+    data = {
-+        "title": task.title,
-+        "description": task.description,
-+        "priority": task.priority,
-+        "assignee_id": assignee_id,
-+        "due_date": due.isoformat(),
-+        "estimate": task.estimate,
-+        "label_ids": task.label_ids,
-+        "recurrence": task.recurrence,
-+    }
-+    occurrence = create_task(actor, task.project, data)
-+    occurrence.recurrence_series_id = task.recurrence_series_id or task.id
-+    occurrence.recurrence_anchor_day = task.recurrence_anchor_day
-+    task.next_occurrence_id = occurrence.id
-+    session.flush()
-+    return occurrence
-+
-+
-+def occurrences_query(actor: User, task: Task) -> Select:
-+    """Every task of ``task``'s recurrence series (just the task itself outside a series)."""
-+    permissions.require(actor, "task.view", task)
-+    if task.recurrence_series_id is None:
-+        return select(Task).where(Task.id == task.id)
-+    return select(Task).where(Task.recurrence_series_id == task.recurrence_series_id)
-+
-+
- def delete_task(actor: User, task: Task) -> None:
-     projects.ensure_active(task.project)
-     permissions.require(actor, "task.delete", task)
+     return filters.apply_filters(query, task_filters, actor), keys, descending
+ 
+ 
+@@ -246,6 +252,8 @@ def _apply_changes(
+     position: float | None = None,
+ ) -> dict[str, list[Any]]:
+     """Apply validated values to ``task`` and publish the matching events."""
++    if new.get("status") == DONE and not task.is_done:
++        blockers.ensure_can_complete(task)
+     old_status, old_assignee_id = task.status, task.assignee_id
+     changes: dict[str, list[Any]] = {}
+     for name, value in new.items():
 diff --git a/teamhub/modules/tasks/templates/tasks/_macros.html b/teamhub/modules/tasks/templates/tasks/_macros.html
-index 60a1240..55cdb8e 100644
+index 60a1240..5e5faa9 100644
 --- a/teamhub/modules/tasks/templates/tasks/_macros.html
 +++ b/teamhub/modules/tasks/templates/tasks/_macros.html
 @@ -18,6 +18,10 @@
    {% endif %}
  {%- endmacro %}
  
-+{% macro repeat_icon(task) -%}
-+  {% if task.recurrence %}<span class="repeat-icon" title="{{ task.recurrence|recurrence }}" aria-label="{{ task.recurrence|recurrence }}">&#8635;</span>{% endif %}
++{% macro blocked_indicator(task) -%}
++  {% if task.is_blocked and not task.is_done %}<span class="blocked-indicator" title="{{ t('tasks.blocked') }}" aria-label="{{ t('tasks.blocked') }}">🔒</span>{% endif %}
 +{%- endmacro %}
 +
  {% macro assignee_avatar(user) -%}
    {% if user %}<span class="avatar avatar-sm" title="{{ user.name }}">{{ user.initials }}</span>{% endif %}
  {%- endmacro %}
 diff --git a/teamhub/modules/tasks/templates/tasks/board.html b/teamhub/modules/tasks/templates/tasks/board.html
-index 81bc112..a8addad 100644
+index 81bc112..2972e01 100644
 --- a/teamhub/modules/tasks/templates/tasks/board.html
 +++ b/teamhub/modules/tasks/templates/tasks/board.html
-@@ -47,6 +47,7 @@
+@@ -45,6 +45,7 @@
+               {% if task.labels %}<div class="board-card-labels">{{ tk.label_chips(task.labels) }}</div>{% endif %}
+               <div class="board-card-meta">
                  <span class="task-key">{{ task.key }}</span>
++                {{ tk.blocked_indicator(task) }}
                  {{ tk.priority(task.priority) }}
                  {{ tk.due(task, today) }}
-+                {{ tk.repeat_icon(task) }}
                  <span class="spacer"></span>
-                 {{ tk.assignee_avatar(task.assignee) }}
-               </div>
 diff --git a/teamhub/modules/tasks/templates/tasks/detail.html b/teamhub/modules/tasks/templates/tasks/detail.html
-index 74da50c..0d9d791 100644
+index 74da50c..bae5eea 100644
 --- a/teamhub/modules/tasks/templates/tasks/detail.html
 +++ b/teamhub/modules/tasks/templates/tasks/detail.html
 @@ -16,6 +16,7 @@
          {{ tk.status_badge(task.status) }} {{ tk.priority(task.priority) }} {{ tk.label_chips(task.labels) }}
          {% if task.is_overdue(today) %}<span class="badge badge-danger">{{ t("tasks.overdue") }}</span>
          {% elif due_soon %}<span class="badge badge-warning">{{ t("tasks.due_soon") }}</span>{% endif %}
-+        {% if task.recurrence %}<span class="badge badge-repeat">&#8635; {{ task.recurrence|recurrence }}</span>{% endif %}
++        {% if task.is_blocked and not task.is_done %}<span class="badge badge-danger">🔒 {{ t("tasks.blocked") }}</span>{% endif %}
        </p>
      </div>
      <div class="page-actions">
-@@ -88,9 +89,41 @@
-           <dt>{{ t("common.created") }}</dt><dd>{{ task.created_at|localtime }}</dd>
-           {% if task.completed_at %}<dt>{{ t("tasks.completed_at") }}</dt><dd>{{ task.completed_at|localtime }}</dd>{% endif %}
-           <dt>{{ t("tasks.watchers") }}</dt><dd>{{ task.watcher_ids|length }}</dd>
-+          {% if next_occurrence %}
-+            <dt>{{ t("recurrence.next_occurrence") }}</dt>
-+            <dd><a href="{{ url_for('tasks.detail', ws_id=workspace.id, task_id=next_occurrence.id) }}">{{ next_occurrence.key }}</a></dd>
-+          {% endif %}
+@@ -91,6 +92,49 @@
          </dl>
        </section>
  
-+      {% if can_edit or task.recurrence %}
-+        {% set rule = task.recurrence or {} %}
-+        <section class="card">
-+          <h2 class="card-title">{{ t("recurrence.title") }}</h2>
-+          <form method="post" action="{{ url_for('tasks.update_recurrence', ws_id=workspace.id, task_id=task.id) }}" class="task-fields recurrence-form">
++      <section class="card task-blockers">
++        <h2 class="card-title">{{ t("tasks.blocked_by") }}</h2>
++        {% if task.blockers %}
++          <ul class="dependency-list">
++            {% for blocker in task.blockers|sort(attribute="id") %}
++              <li class="dependency{% if blocker.is_done %} is-done{% endif %}">
++                <a class="task-key" href="{{ url_for('tasks.detail', ws_id=workspace.id, task_id=blocker.id) }}">{{ blocker.key }}</a>
++                <span class="dependency-title">{{ blocker.title }}</span>
++                {{ tk.status_badge(blocker.status) }}
++                {% if can_edit %}
++                  <form method="post" action="{{ url_for('tasks.remove_blocker', ws_id=workspace.id, task_id=task.id, blocker_id=blocker.id) }}" class="inline-form">
++                    {{ ui.csrf() }}
++                    <button type="submit" class="btn btn-sm btn-ghost">{{ t("tasks.remove_blocker") }}</button>
++                  </form>
++                {% endif %}
++              </li>
++            {% endfor %}
++          </ul>
++        {% else %}
++          <p class="muted">{{ t("tasks.no_blockers") }}</p>
++        {% endif %}
++        {% if can_edit %}
++          <form method="post" action="{{ url_for('tasks.add_blocker', ws_id=workspace.id, task_id=task.id) }}" class="inline-fields">
 +            {{ ui.csrf() }}
-+            <fieldset {% if not can_edit %}disabled{% endif %}>
-+              {{ ui.select("frequency", t("recurrence.frequency"), frequency_options, rule.get("frequency"), blank=t("recurrence.none")) }}
-+              {{ ui.input("interval", t("recurrence.interval"), rule.get("interval", 1), type="number") }}
-+              <fieldset class="field">
-+                <legend>{{ t("recurrence.weekdays") }}</legend>
-+                <div class="checkbox-row">
-+                  {% for day in range(7) %}
-+                    <label class="checkbox-pill">
-+                      <input type="checkbox" name="weekdays" value="{{ day }}"{% if day in rule.get("weekdays", []) %} checked{% endif %}>
-+                      <span>{{ t("weekdays." ~ ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][day]) }}</span>
-+                    </label>
-+                  {% endfor %}
-+                </div>
-+              </fieldset>
-+              <label class="checkbox"><input type="checkbox" name="workdays_only" value="1"{% if rule.get("workdays_only") %} checked{% endif %}> {{ t("recurrence.workdays_label") }}</label>
-+              {{ ui.input("ends_on", t("recurrence.ends_on"), rule.get("ends_on") or "", type="date") }}
-+            </fieldset>
-+            {% if can_edit %}<button type="submit" class="btn btn-block">{{ t("recurrence.save") }}</button>{% endif %}
++            <label class="sr-only" for="blocker-key">{{ t("tasks.blocker_key") }}</label>
++            <input id="blocker-key" name="key" required maxlength="30" placeholder="{{ t('tasks.blocker_key_placeholder') }}">
++            <button type="submit" class="btn btn-sm">{{ t("tasks.add_blocker") }}</button>
 +          </form>
-+        </section>
-+      {% endif %}
++        {% endif %}
++        {% if task.blocking %}
++          <h3 class="card-subtitle">{{ t("tasks.blocking") }}</h3>
++          <ul class="dependency-list">
++            {% for other in task.blocking|sort(attribute="id") %}
++              <li class="dependency{% if other.is_done %} is-done{% endif %}">
++                <a class="task-key" href="{{ url_for('tasks.detail', ws_id=workspace.id, task_id=other.id) }}">{{ other.key }}</a>
++                <span class="dependency-title">{{ other.title }}</span>
++                {{ tk.status_badge(other.status) }}
++              </li>
++            {% endfor %}
++          </ul>
++        {% endif %}
++      </section>
 +
        {% if can_delete %}
          <form method="post" action="{{ url_for('tasks.delete', ws_id=workspace.id, task_id=task.id) }}" class="danger-link" data-confirm="{{ t('tasks.delete_confirm', task=task.key) }}">
            {{ ui.csrf() }}
 diff --git a/teamhub/modules/tasks/views.py b/teamhub/modules/tasks/views.py
-index a88b642..0caea68 100644
+index a88b642..8cd468d 100644
 --- a/teamhub/modules/tasks/views.py
 +++ b/teamhub/modules/tasks/views.py
 @@ -9,7 +9,7 @@ from teamhub.core.validation import field_errors
@@ -645,322 +578,273 @@ index a88b642..0caea68 100644
  from teamhub.modules.workspaces.context import current_workspace, workspace_view
  
 -from . import labels, service
-+from . import labels, recurrence, service
++from . import blockers, labels, service
  from .models import PRIORITIES, STATUSES, Task
  
  bp = Blueprint("tasks", __name__, template_folder="templates")
-@@ -92,6 +92,8 @@ def detail(ws_id: int, task_id: int):
-         assignee_options=[(person.id, person.name) for person in projects.users_who_can_view(task.project)],
-         today=workspace.today(),
-         due_soon=service.is_due_soon(task, workspace),
-+        next_occurrence=service.get_task(task.next_occurrence_id) if task.next_occurrence_id else None,
-+        frequency_options=[(name, i18n.t(f"recurrence.{name}")) for name in recurrence.FREQUENCIES],
-         can_edit=permissions.can(user, "task.edit", task),
-         can_delete=permissions.can(user, "task.delete", task),
-     )
-@@ -112,6 +114,19 @@ def update(ws_id: int, task_id: int):
+@@ -126,6 +126,33 @@ def toggle_done(ws_id: int, task_id: int):
      return _detail(task)
  
  
-+@bp.post("/w/<int:ws_id>/tasks/<int:task_id>/recurrence")
++@bp.post("/w/<int:ws_id>/tasks/<int:task_id>/blockers")
 +@workspace_view
-+def update_recurrence(ws_id: int, task_id: int):
++def add_blocker(ws_id: int, task_id: int):
 +    task = _task(ws_id, task_id)
 +    try:
-+        service.update_task(current_user(), task, {"recurrence": recurrence.from_form(request.form)})
++        blocker = service.get_task_by_key(current_user(), ws_id, request.form.get("key", "").strip())
++        blockers.add_blocker(current_user(), task, {"task_id": blocker.id})
 +    except APIError as exc:
 +        flash(_describe_error(exc), "error")
 +    else:
-+        flash(i18n.t("recurrence.saved"), "success")
++        flash(i18n.t("tasks.blocker_added", task=blocker.key), "success")
 +    return _detail(task)
 +
 +
- @bp.post("/w/<int:ws_id>/tasks/<int:task_id>/complete")
++@bp.post("/w/<int:ws_id>/tasks/<int:task_id>/blockers/<int:blocker_id>/remove")
++@workspace_view
++def remove_blocker(ws_id: int, task_id: int, blocker_id: int):
++    task = _task(ws_id, task_id)
++    try:
++        blockers.remove_blocker(current_user(), task, blocker_id)
++    except APIError as exc:
++        flash(exc.message, "error")
++    else:
++        flash(i18n.t("tasks.blocker_removed", task=service.get_task(blocker_id).key), "info")
++    return _detail(task)
++
++
+ @bp.post("/w/<int:ws_id>/tasks/<int:task_id>/delete")
  @workspace_view
- def toggle_done(ws_id: int, task_id: int):
+ def delete(ws_id: int, task_id: int):
 diff --git a/teamhub/static/app.css b/teamhub/static/app.css
-index efcfee7..ed00c87 100644
+index efcfee7..523ff7f 100644
 --- a/teamhub/static/app.css
 +++ b/teamhub/static/app.css
-@@ -1326,3 +1326,7 @@ textarea {
+@@ -1326,3 +1326,11 @@ textarea {
      display: none;
    }
  }
 +
-+/* Recurring tasks */
-+.badge-repeat { background: var(--color-primary-soft); color: var(--color-primary); }
-+.repeat-icon { font-size: 13px; color: var(--color-text-muted); cursor: default; }
++/* Task dependencies */
++.blocked-indicator { font-size: 12px; line-height: 1; }
++.dependency-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
++.dependency { display: flex; align-items: center; gap: 8px; font-size: 13px; }
++.dependency.is-done .dependency-title { text-decoration: line-through; color: var(--color-text-muted); }
++.dependency-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.card-subtitle { font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
 diff --git a/teamhub/translations/en.json b/teamhub/translations/en.json
-index ae64d0b..7dc757e 100644
+index ae64d0b..1c8c186 100644
 --- a/teamhub/translations/en.json
 +++ b/teamhub/translations/en.json
-@@ -208,6 +208,28 @@
-   "projects.private_help": "Private: only project members and admins can see it",
-   "projects.subtitle": "Projects you can see in this workspace.",
-   "projects.title": "Projects",
-+  "recurrence.daily": "Daily",
-+  "recurrence.ends_on": "Ends on",
-+  "recurrence.every_daily": "Repeats daily",
-+  "recurrence.every_monthly": "Repeats monthly",
-+  "recurrence.every_n_daily": "Repeats every {n} days",
-+  "recurrence.every_n_monthly": "Repeats every {n} months",
-+  "recurrence.every_n_weekly": "Repeats every {n} weeks",
-+  "recurrence.every_weekly": "Repeats weekly",
-+  "recurrence.frequency": "Repeats",
-+  "recurrence.interval": "Every (days, weeks or months)",
-+  "recurrence.monthly": "Monthly",
-+  "recurrence.next_occurrence": "Next occurrence",
-+  "recurrence.none": "Does not repeat",
-+  "recurrence.on_days": "{rule} on {days}",
-+  "recurrence.save": "Save repeat",
-+  "recurrence.saved": "Repeat settings saved.",
-+  "recurrence.title": "Repeat",
-+  "recurrence.until": "{rule} until {date}",
-+  "recurrence.weekdays": "On (weekly)",
-+  "recurrence.weekly": "Weekly",
-+  "recurrence.workdays_label": "Working days only (daily)",
-+  "recurrence.workdays_only": "{rule}, working days only",
-   "roles.admin": "Admin",
-   "roles.guest": "Guest",
-   "roles.member": "Member",
+@@ -36,10 +36,13 @@
+   "activity.events.project_unarchived": "unarchived the project",
+   "activity.events.project_updated": "updated the project",
+   "activity.events.task_assigned": "changed the assignee of {task}",
++  "activity.events.task_blocker_added": "marked {task} as blocked by {blocker}",
++  "activity.events.task_blocker_removed": "removed {blocker} from the blockers of {task}",
+   "activity.events.task_completed": "completed {task}",
+   "activity.events.task_created": "created {task}",
+   "activity.events.task_deleted": "deleted {task}",
+   "activity.events.task_reopened": "reopened {task}",
++  "activity.events.task_unblocked": "unblocked {task} by completing {blocker}",
+   "activity.events.task_updated": "updated {task}",
+   "activity.system": "Teamhub",
+   "activity.title": "Activity",
+@@ -140,6 +143,7 @@
+   "notifications.kinds.assigned": "{actor} assigned {task} {title} to you",
+   "notifications.kinds.completed": "{actor} completed {task} {title}",
+   "notifications.kinds.mentioned": "{actor} mentioned you on {task} {title}",
++  "notifications.kinds.unblocked": "{task} {title} is no longer blocked",
+   "notifications.mark_all_read": "Mark all as read",
+   "notifications.title": "Notifications",
+   "overview.due_soon": "Due soon",
+@@ -233,8 +237,16 @@
+   "statuses.in_review": "In review",
+   "statuses.todo": "To do",
+   "tasks.add": "Add task",
++  "tasks.add_blocker": "Add blocker",
+   "tasks.all_tasks": "All tasks",
+   "tasks.assignee": "Assignee",
++  "tasks.blocked": "Blocked",
++  "tasks.blocked_by": "Blocked by",
++  "tasks.blocker_added": "{task} now blocks this task.",
++  "tasks.blocker_key": "Task key",
++  "tasks.blocker_key_placeholder": "e.g. WEB-12",
++  "tasks.blocker_removed": "{task} no longer blocks this task.",
++  "tasks.blocking": "Blocking",
+   "tasks.complete": "Mark as done",
+   "tasks.completed_at": "Completed",
+   "tasks.created": "Task {task} created.",
+@@ -250,10 +262,12 @@
+   "tasks.filter": "Task filter",
+   "tasks.labels": "Labels",
+   "tasks.my_tasks": "My tasks",
++  "tasks.no_blockers": "Not blocked by any task.",
+   "tasks.no_description": "No description.",
+   "tasks.overdue": "Overdue",
+   "tasks.priority": "Priority",
+   "tasks.quick_add_placeholder": "What needs to be done?",
++  "tasks.remove_blocker": "Remove",
+   "tasks.reopen": "Reopen",
+   "tasks.saved": "Task saved.",
+   "tasks.start_date": "Start date",
 diff --git a/teamhub/translations/fr.json b/teamhub/translations/fr.json
-index ce95ffa..fe0ff91 100644
+index ce95ffa..208990a 100644
 --- a/teamhub/translations/fr.json
 +++ b/teamhub/translations/fr.json
-@@ -208,6 +208,28 @@
-   "projects.private_help": "Privé : visible uniquement par les membres du projet et les administrateurs",
-   "projects.subtitle": "Les projets visibles dans cet espace.",
-   "projects.title": "Projets",
-+  "recurrence.daily": "Quotidienne",
-+  "recurrence.ends_on": "Se termine le",
-+  "recurrence.every_daily": "Se répète chaque jour",
-+  "recurrence.every_monthly": "Se répète chaque mois",
-+  "recurrence.every_n_daily": "Se répète tous les {n} jours",
-+  "recurrence.every_n_monthly": "Se répète tous les {n} mois",
-+  "recurrence.every_n_weekly": "Se répète toutes les {n} semaines",
-+  "recurrence.every_weekly": "Se répète chaque semaine",
-+  "recurrence.frequency": "Fréquence",
-+  "recurrence.interval": "Tous les (jours, semaines ou mois)",
-+  "recurrence.monthly": "Mensuelle",
-+  "recurrence.next_occurrence": "Occurrence suivante",
-+  "recurrence.none": "Ne se répète pas",
-+  "recurrence.on_days": "{rule} le {days}",
-+  "recurrence.save": "Enregistrer la répétition",
-+  "recurrence.saved": "Répétition enregistrée.",
-+  "recurrence.title": "Répétition",
-+  "recurrence.until": "{rule} jusqu'au {date}",
-+  "recurrence.weekdays": "Jours (hebdomadaire)",
-+  "recurrence.weekly": "Hebdomadaire",
-+  "recurrence.workdays_label": "Jours ouvrés uniquement (quotidienne)",
-+  "recurrence.workdays_only": "{rule}, jours ouvrés uniquement",
-   "roles.admin": "Administrateur",
-   "roles.guest": "Invité",
-   "roles.member": "Membre",
-diff --git a/tests/test_tasks_recurrence.py b/tests/test_tasks_recurrence.py
+@@ -36,10 +36,13 @@
+   "activity.events.project_unarchived": "a désarchivé le projet",
+   "activity.events.project_updated": "a modifié le projet",
+   "activity.events.task_assigned": "a changé le responsable de {task}",
++  "activity.events.task_blocker_added": "a indiqué que {task} est bloquée par {blocker}",
++  "activity.events.task_blocker_removed": "a retiré {blocker} des tâches bloquant {task}",
+   "activity.events.task_completed": "a terminé {task}",
+   "activity.events.task_created": "a créé {task}",
+   "activity.events.task_deleted": "a supprimé {task}",
+   "activity.events.task_reopened": "a rouvert {task}",
++  "activity.events.task_unblocked": "a débloqué {task} en terminant {blocker}",
+   "activity.events.task_updated": "a modifié {task}",
+   "activity.system": "Teamhub",
+   "activity.title": "Activité",
+@@ -140,6 +143,7 @@
+   "notifications.kinds.assigned": "{actor} vous a assigné {task} {title}",
+   "notifications.kinds.completed": "{actor} a terminé {task} {title}",
+   "notifications.kinds.mentioned": "{actor} vous a mentionné sur {task} {title}",
++  "notifications.kinds.unblocked": "{task} {title} n'est plus bloquée",
+   "notifications.mark_all_read": "Tout marquer comme lu",
+   "notifications.title": "Notifications",
+   "overview.due_soon": "Échéances proches",
+@@ -233,8 +237,16 @@
+   "statuses.in_review": "En revue",
+   "statuses.todo": "À faire",
+   "tasks.add": "Ajouter",
++  "tasks.add_blocker": "Ajouter un blocage",
+   "tasks.all_tasks": "Toutes",
+   "tasks.assignee": "Responsable",
++  "tasks.blocked": "Bloquée",
++  "tasks.blocked_by": "Bloquée par",
++  "tasks.blocker_added": "{task} bloque désormais cette tâche.",
++  "tasks.blocker_key": "Clé de la tâche",
++  "tasks.blocker_key_placeholder": "ex. WEB-12",
++  "tasks.blocker_removed": "{task} ne bloque plus cette tâche.",
++  "tasks.blocking": "Bloque",
+   "tasks.complete": "Marquer comme terminée",
+   "tasks.completed_at": "Terminée le",
+   "tasks.created": "Tâche {task} créée.",
+@@ -250,10 +262,12 @@
+   "tasks.filter": "Filtre des tâches",
+   "tasks.labels": "Étiquettes",
+   "tasks.my_tasks": "Mes tâches",
++  "tasks.no_blockers": "Bloquée par aucune tâche.",
+   "tasks.no_description": "Aucune description.",
+   "tasks.overdue": "En retard",
+   "tasks.priority": "Priorité",
+   "tasks.quick_add_placeholder": "Que faut-il faire ?",
++  "tasks.remove_blocker": "Retirer",
+   "tasks.reopen": "Rouvrir",
+   "tasks.saved": "Tâche enregistrée.",
+   "tasks.start_date": "Début",
+diff --git a/tests/test_tasks_blockers.py b/tests/test_tasks_blockers.py
 new file mode 100644
-index 0000000..d35985c
+index 0000000..44e15e4
 --- /dev/null
-+++ b/tests/test_tasks_recurrence.py
-@@ -0,0 +1,202 @@
-+from datetime import date
-+
++++ b/tests/test_tasks_blockers.py
+@@ -0,0 +1,98 @@
 +import pytest
 +
 +from teamhub.core import events
-+from teamhub.modules.tasks import recurrence
-+
-+MON_FRI = (0, 1, 2, 3, 4)
-+
-+
-+def rule(**fields):
-+    base = {"frequency": "daily", "interval": 1, "weekdays": [], "workdays_only": False, "ends_on": None}
-+    return {**base, **fields}
-+
-+
-+def complete(user, task_id):
-+    return user.api.post(f"/api/v1/tasks/{task_id}/complete", expect=200).get_json()
-+
-+
-+def get(user, task_id):
-+    return user.api.get(f"/api/v1/tasks/{task_id}", expect=200).get_json()
-+
-+
-+# -- scheduling -----------------------------------------------------------------------
-+
-+
-+@pytest.mark.parametrize(
-+    ("fields", "due", "expected"),
-+    [
-+        ({}, date(2026, 3, 6), date(2026, 3, 7)),
-+        ({"interval": 3}, date(2026, 3, 6), date(2026, 3, 9)),
-+        ({"workdays_only": True}, date(2026, 3, 6), date(2026, 3, 9)),
-+        ({"workdays_only": True, "interval": 2}, date(2026, 3, 5), date(2026, 3, 9)),
-+        ({"frequency": "weekly", "weekdays": [4]}, date(2026, 3, 6), date(2026, 3, 13)),
-+        ({"frequency": "weekly", "weekdays": [0, 3]}, date(2026, 3, 2), date(2026, 3, 5)),
-+        ({"frequency": "weekly", "weekdays": [0, 3], "interval": 2}, date(2026, 3, 5), date(2026, 3, 16)),
-+        ({"frequency": "monthly"}, date(2026, 3, 15), date(2026, 4, 15)),
-+        ({"frequency": "monthly", "interval": 12}, date(2026, 3, 15), date(2027, 3, 15)),
-+    ],
-+)
-+def test_next_due_date(fields, due, expected):
-+    assert recurrence.next_due_date(rule(**fields), due, anchor_day=None, working_days=MON_FRI, today=due) == expected
-+
-+
-+def test_monthly_rules_clamp_but_keep_their_anchor_day():
-+    def after(due, today=None):
-+        return recurrence.next_due_date(
-+            rule(frequency="monthly"), due, anchor_day=31, working_days=MON_FRI, today=today or due
-+        )
-+
-+    feb = after(date(2027, 1, 31))
-+    assert feb == date(2027, 2, 28)
-+    assert after(feb) == date(2027, 3, 31)
-+    assert after(date(2028, 1, 31)) == date(2028, 2, 29)
-+
-+
-+def test_series_catch_up_and_end():
-+    daily = rule(ends_on="2026-03-10")
-+    kwargs = {"anchor_day": None, "working_days": MON_FRI}
-+    assert recurrence.next_due_date(daily, date(2026, 3, 1), today=date(2026, 3, 5), **kwargs) == date(2026, 3, 5)
-+    assert recurrence.next_due_date(daily, date(2026, 3, 10), today=date(2026, 3, 1), **kwargs) is None
-+    assert recurrence.next_due_date(daily, date(2026, 3, 1), today=date(2026, 3, 20), **kwargs) is None
-+
-+
-+# -- API ------------------------------------------------------------------------------------
-+
-+
-+def test_create_with_recurrence(api, owner, project):
-+    task = api.create_task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "weekly"})
-+    assert task["recurrence"] == rule(frequency="weekly", weekdays=[2])
-+    assert task["recurrence_series_id"] == task["id"]
-+    assert task["next_occurrence_id"] is None
-+    plain = api.create_task(owner, project["id"])
-+    assert (plain["recurrence"], plain["recurrence_series_id"]) == (None, None)
-+
-+
-+@pytest.mark.parametrize(
-+    ("value", "field"),
-+    [
-+        ({"frequency": "yearly"}, "recurrence.frequency"),
-+        ({"frequency": "daily", "interval": 0}, "recurrence.interval"),
-+        ({"frequency": "weekly", "weekdays": [9]}, "recurrence.weekdays"),
-+        ({"frequency": "monthly", "weekdays": [1]}, "recurrence.weekdays"),
-+        ({"frequency": "weekly", "workdays_only": True}, "recurrence.workdays_only"),
-+        ({"frequency": "daily", "ends_on": "2026-03-01"}, "recurrence.ends_on"),
-+        ({"frequency": "daily", "every": 2}, "recurrence.every"),
-+        ([], "recurrence"),
-+    ],
-+)
-+def test_invalid_recurrence(api, owner, project, value, field):
-+    task = api.create_task(owner, project["id"], due_date="2026-03-04")
-+    body = owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": value}, expect=422).get_json()
-+    assert field in body["error"]["details"]["fields"]
-+
-+
-+def test_recurrence_needs_a_due_date(api, owner, project):
-+    body = owner.api.post(
-+        f"/api/v1/projects/{project['id']}/tasks", {"title": "x", "recurrence": {"frequency": "daily"}}, expect=422
-+    ).get_json()
-+    assert "recurrence" in body["error"]["details"]["fields"]
-+    task = api.create_task(owner, project["id"], due_date="2026-03-04", recurrence={"frequency": "daily"})
-+    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"due_date": None}, expect=422)
-+    owner.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": None, "due_date": None}, expect=200)
-+
-+
-+def test_completing_creates_the_next_occurrence(app, api, owner, workspace, project):
-+    member = api.add_member(owner, workspace["id"])
-+    task = api.create_task(
-+        owner,
-+        project["id"],
-+        "Backups",
-+        priority="high",
-+        assignee_id=member.id,
-+        due_date="2026-03-06",
-+        recurrence={"frequency": "daily", "workdays_only": True},
-+    )
-+    with app.app_context(), events.capture("task.*") as captured:
-+        done = complete(owner, task["id"])
-+    nxt = get(owner, done["next_occurrence_id"])
-+    assert (nxt["key"], nxt["status"], nxt["due_date"]) == ("WEB-2", "todo", "2026-03-09")
-+    assert (nxt["title"], nxt["priority"], nxt["assignee"]["id"]) == ("Backups", "high", member.id)
-+    assert nxt["recurrence"] == done["recurrence"]
-+    assert nxt["recurrence_series_id"] == task["id"]
-+    names = [event.name for event in captured]
-+    assert names == ["task.updated", "task.completed", "task.created", "task.assigned"]
-+
-+    notes = member.api.get("/api/v1/notifications", expect=200).get_json()["data"]
-+    assert notes[0]["kind"] == "assigned" and notes[0]["task"]["id"] == nxt["id"]
-+
-+
-+def test_reopening_does_not_duplicate(api, owner, project):
-+    task = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-+    first = complete(owner, task["id"])["next_occurrence_id"]
-+    owner.api.post(f"/api/v1/tasks/{task['id']}/reopen", expect=200)
-+    assert complete(owner, task["id"])["next_occurrence_id"] == first
-+    assert len(owner.api.get(f"/api/v1/projects/{project['id']}/tasks", expect=200).get_json()["data"]) == 2
-+
-+
-+def test_series_ends_and_clearing_stops_it(api, owner, project):
-+    task = api.create_task(
-+        owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "weekly", "ends_on": "2026-03-08"}
-+    )
-+    assert complete(owner, task["id"])["next_occurrence_id"] is None
-+    other = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-+    owner.api.patch(f"/api/v1/tasks/{other['id']}", {"recurrence": None}, expect=200)
-+    assert complete(owner, other["id"])["next_occurrence_id"] is None
-+
-+
-+def test_overdue_series_catches_up_in_workspace_timezone(api, owner, frozen_clock):
-+    ws = api.create_workspace(owner, name="Tokyo", timezone="Asia/Tokyo")
-+    project = api.create_project(owner, ws["id"])
-+    task = api.create_task(owner, project["id"], due_date="2026-02-20", recurrence={"frequency": "daily"})
-+    frozen_clock.set("2026-03-02T16:00:00Z")  # already Tuesday in Tokyo
-+    nxt = get(owner, complete(owner, task["id"])["next_occurrence_id"])
-+    assert nxt["due_date"] == "2026-03-03"
-+
-+
-+def test_occurrences_list(api, owner, project):
-+    task = api.create_task(owner, project["id"], due_date="2026-03-02", recurrence={"frequency": "daily"})
-+    ids = [task["id"]]
-+    for _ in range(2):
-+        ids.append(complete(owner, ids[-1])["next_occurrence_id"])
-+    body = owner.api.get(f"/api/v1/tasks/{ids[-1]}/occurrences?limit=2", expect=200).get_json()
-+    assert [t["id"] for t in body["data"]] == ids[:2]
-+    rest = owner.api.get(f"/api/v1/tasks/{ids[0]}/occurrences?cursor={body['next_cursor']}", expect=200).get_json()
-+    assert [t["id"] for t in rest["data"]] == ids[2:]
-+    plain = api.create_task(owner, project["id"])
-+    body = owner.api.get(f"/api/v1/tasks/{plain['id']}/occurrences", expect=200).get_json()
-+    assert [t["id"] for t in body["data"]] == [plain["id"]]
-+
-+
-+def test_viewers_cannot_set_recurrence(api, owner, workspace, project):
-+    viewer = api.add_member(owner, workspace["id"], "viewer")
-+    task = api.create_task(owner, project["id"], due_date="2026-03-04")
-+    viewer.api.patch(f"/api/v1/tasks/{task['id']}", {"recurrence": {"frequency": "daily"}}, expect=403)
-+    viewer.api.get(f"/api/v1/tasks/{task['id']}/occurrences", expect=200)
-+
-+
-+# -- UI --------------------------------------------------------------------------------------
++from teamhub.core.errors import Conflict, Forbidden, NotFound, ValidationError
++from teamhub.modules.notifications import service as notifications
++from teamhub.modules.tasks import blockers, service
++from tests.factories import add_member, make_project, make_task, make_workspace, owner_of
 +
 +
 +@pytest.fixture
-+def browser(client, owner):
-+    client.post("/login", data={"email": owner.email, "password": "correct-horse-battery"})
-+    return client
++def setup(ctx):
++    workspace = make_workspace()
++    owner = owner_of(workspace)
++    project = make_project(workspace, name="Website", key="WEB")
++    return workspace, owner, project
 +
 +
-+def test_task_page_sets_and_shows_recurrence(browser, api, owner, workspace, project):
-+    task = api.create_task(owner, project["id"], due_date="2026-03-02")
-+    url = f"/w/{workspace['id']}/tasks/{task['id']}"
-+    response = browser.post(
-+        f"{url}/recurrence", data={"frequency": "weekly", "interval": "2", "weekdays": ["0", "3"], "ends_on": ""}
-+    )
-+    assert response.status_code == 302
-+    assert get(owner, task["id"])["recurrence"] == rule(frequency="weekly", interval=2, weekdays=[0, 3])
-+    page = browser.get(url).get_data(as_text=True)
-+    assert "Repeats every 2 weeks on Mon, Thu" in page
-+    board = browser.get(f"/w/{workspace['id']}/projects/{project['id']}/board").get_data(as_text=True)
-+    assert 'class="repeat-icon"' in board
++def test_add_and_remove_blocker_publish_events(setup):
++    workspace, owner, project = setup
++    blocker, task = make_task(project), make_task(project)
++    with events.capture("task.*") as captured:
++        blockers.add_blocker(owner, task, {"task_id": blocker.id})
++        blockers.remove_blocker(owner, task, blocker.id)
++    assert [e.name for e in captured] == ["task.blocker_added", "task.blocker_removed"]
++    assert captured[0].entity_id == task.id
++    assert captured[0].data == {
++        "project_id": project.id,
++        "key": "WEB-2",
++        "blocker_id": blocker.id,
++        "blocker_key": "WEB-1",
++    }
++    assert task.blockers == [] and blocker.blocking == []
 +
-+    browser.post(f"{url}/recurrence", data={"frequency": ""})
-+    assert get(owner, task["id"])["recurrence"] is None
++
++def test_links_are_validated(setup):
++    workspace, owner, project = setup
++    a, b, c = make_task(project), make_task(project), make_task(project)
++    blockers.add_blocker(owner, a, {"task_id": b.id})
++    blockers.add_blocker(owner, b, {"task_id": c.id})
++    with pytest.raises(ValidationError):
++        blockers.add_blocker(owner, a, {"task_id": a.id})
++    with pytest.raises(ValidationError):
++        blockers.add_blocker(owner, c, {"task_id": a.id})
++    with pytest.raises(Conflict):
++        blockers.add_blocker(owner, a, {"task_id": b.id})
++    foreign = make_task(make_project(make_workspace(owner)))
++    with pytest.raises(NotFound):
++        blockers.add_blocker(owner, a, {"task_id": foreign.id})
++    viewer = add_member(workspace, "viewer")
++    with pytest.raises(Forbidden):
++        blockers.add_blocker(viewer, c, {"task_id": b.id})
++
++
++def test_every_completion_path_respects_blockers(setup):
++    workspace, owner, project = setup
++    blocker, task = make_task(project), make_task(project)
++    blockers.add_blocker(owner, task, {"task_id": blocker.id})
++    for attempt in (
++        lambda: service.complete_task(owner, task),
++        lambda: service.update_task(owner, task, {"status": "done"}),
++        lambda: service.reorder_task(owner, task, {"status": "done"}),
++    ):
++        with pytest.raises(Conflict) as excinfo:
++            attempt()
++        assert excinfo.value.code == "task_blocked"
++        assert excinfo.value.details == {"blocked_by": ["WEB-1"]}
++        assert task.status == "todo"
++    service.update_task(owner, task, {"status": "in_review"})
++    service.complete_task(owner, blocker)
++    service.complete_task(owner, task)
++
++
++def test_completing_the_last_blocker_unblocks_and_notifies_the_assignee(setup):
++    workspace, owner, project = setup
++    dev = add_member(workspace, "member")
++    first, second = make_task(project), make_task(project)
++    task = make_task(project, assignee_id=dev.id)
++    blockers.add_blocker(owner, task, {"task_id": first.id})
++    blockers.add_blocker(owner, task, {"task_id": second.id})
++    with events.capture("task.unblocked") as captured:
++        service.complete_task(owner, first)
++        assert captured == []
++        service.reorder_task(owner, second, {"status": "done"})
++    assert [(e.entity_id, e.data["blocker_key"]) for e in captured] == [(task.id, second.key)]
++    assert [(n.kind, n.task_id) for n in notifications.list_notifications(dev)][0] == ("unblocked", task.id)
++
++
++def test_blockers_api(api, owner, workspace, project):
++    blocker = api.create_task(owner, project["id"], title="Design")
++    task = api.create_task(owner, project["id"], title="Build")
++    body = owner.api.post(f"/api/v1/tasks/{task['id']}/blockers", {"task_id": blocker["id"]}, expect=201).get_json()
++    assert body["blocked_by"] == [{"id": blocker["id"], "key": "WEB-1", "title": "Design", "status": "todo"}]
++    assert body["is_blocked"] is True
++    assert owner.api.get(f"/api/v1/tasks/{blocker['id']}", expect=200).get_json()["blocking"] == [task["id"]]
++    response = owner.api.post(f"/api/v1/tasks/{task['id']}/complete", expect=409)
++    assert response.get_json()["error"]["code"] == "task_blocked"
++    owner.api.delete(f"/api/v1/tasks/{task['id']}/blockers/{blocker['id']}", expect=200)
++    owner.api.delete(f"/api/v1/tasks/{task['id']}/blockers/{blocker['id']}", expect=404)

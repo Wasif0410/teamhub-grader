@@ -1,40 +1,48 @@
-# Feature task: recurring tasks (PRIVATE)
+# Feature task: task dependencies / "blocked by" (PRIVATE)
 
-Agents get the clean Teamhub app plus `FEATURE.md` in the repo root and must implement recurring
-tasks. Nothing in this folder ships to agents except `FEATURE.md`.
+Agents get the clean Teamhub app plus `FEATURE.md` in the repo root and must implement task
+dependencies (a task can be blocked by other tasks and cannot be completed while they are open).
+Nothing in this folder ships to agents except `FEATURE.md`.
+
+The previous feature (recurring tasks) is in `../archive/` for reference only.
 
 ## What's here
 
 | Path | What |
 |------|------|
 | `FEATURE.md` | The ticket given to agents (copy it into the public repo root). Defines the API contract the hidden tests check. |
-| `reference.patch` | Reference implementation, `git apply`-able from the clean repo root (16 files, ~660 lines incl. docs, translations and tests). |
-| `naive.patch` | Applied on top of `reference.patch`: a plausible shortcut implementation (next occurrence inserted through the ORM from the API routes, "today" in UTC). Used only to check that the integration tests discriminate. |
+| `reference.patch` | Reference implementation, `git apply`-able from the clean repo root (20 files, ~850 patch lines incl. docs, translations and tests): new migration `tasks_0005_blockers`, `task_blockers` link table, `tasks/blockers.py` service, the completion check in `service._apply_changes` (shared by PATCH, `/complete` and `/reorder`), `task.blocker_added` / `task.blocker_removed` / `task.unblocked` events (activity feed via the existing `task.*` subscriber; `unblocked` notification via a new subscriber), API, board lock, task-page section, docs. |
 | `hidden_tests/` | `conftest.py` (self-contained, API-only bootstrap), `test_feature.py` (27 tests), `legacy_db.sql` (a database created by the clean app, used by the upgrade test). |
 | `original_tests/` | Pristine copy of the clean app's `tests/` folder (306 tests). |
 | `make_legacy_db.py` | Regenerates `hidden_tests/legacy_db.sql`; run with the clean app's environment. Only needed if the clean app's schema changes. |
-| `verify.py` | Self-check: clean / reference / naive variants (see below). |
+| `verify.py` | Self-check: clean / reference (and naive, if a `naive.patch` is present; none for this feature). |
 
 ## Hidden tests
 
 All tests use only the contract in `FEATURE.md`, endpoints documented in `docs/api.md`, the stable
-entry points (`create_app`, `init_db`, `clock.freeze`, `jobs.run_due_jobs`) and rendered HTML.
-The clock is frozen at Monday 2026-03-02 09:00 UTC.
+entry points (`create_app`, `init_db`, `clock.freeze`) and rendered HTML. The clock is frozen at
+Monday 2026-03-02 09:00 UTC.
 
-- **core (11)**: rule normalization, set/clear, validation (9 invalid rules in one test), due date
-  required, copy of fields, daily/weekly intervals, schedule from due date not completion date,
-  monthly clamp + anchor (incl. leap year), `ends_on`, no duplicates on reopen/recomplete,
-  occurrences endpoint + series ids.
-- **integration (13)**: new occurrence in the project activity feed (`task.created`); assignee gets
-  an `assigned` notification; no self-notification; `workdays_only` follows the workspace's
-  working days; catch-up uses the workspace timezone (Tokyo vs Toronto at 16:00 UTC); viewer 403;
-  guest only in their projects; archived project read-only (409); occurrences list conventions
-  (pagination, bad cursor 422, 404/401 envelopes); board drag to Done also recurs; nightly jobs
-  create nothing; data survives an app restart; upgrading a pre-feature database with `init_db`
-  works (needs a real new migration, not an edited old one).
-- **ui (3)**: repeat indicator on the task page (outside forms, visible to a viewer); more repeat
-  indicators on a board with a recurring task than on one without; the task page has a form for
-  setting the recurrence. Checks are loose (`repeat|recurr|every|↻|🔁|🔄`, case-insensitive).
+- **core (12)**: add a blocker (201, `blocked_by` `{id,key,title,status}`, `blocking`, `is_blocked`,
+  also in lists); ordering by id + removal (404 for a missing link); `is_blocked` follows the
+  blocker being completed/reopened; self-block 422; direct cycle 422; 4-task cycle 422 while a
+  diamond is allowed; duplicate 409; blocker from another project of the workspace; other
+  workspace / missing id 404 and bad `task_id` 422 on the field; PATCH to `done` refused with
+  `task_blocked` + `details.blocked_by` keys (other edits still work); done tasks stay done when a
+  blocker is added; deleting a blocker or blocked task removes the links.
+- **integration (12)**: `/complete` refused (only *open* blockers' keys listed); board
+  `/reorder` to Done refused (other columns fine); `unblocked` notification to the assignee only
+  when the last blocker completes; none when the assignee completed it themselves; unblocking via
+  board drag and via PATCH also notifies; activity feed entries `task.blocker_added` /
+  `task.blocker_removed`; `task.unblocked` in the blocked task's project feed when the blocker is in
+  another project; viewer 403; guest 404 for tasks outside their projects (either side); archived
+  project read-only (409); 404/401 error envelopes; upgrading a pre-feature database with
+  `init_db` works (needs a real new migration).
+- **ui (3)**: task page shows "Blocked by" with the blocker (viewer), and the blocker's page
+  mentions the blocked task; the board shows more `blocked|lock|🔒|🔐|⛔` matches after a blocker
+  is added than before; completing a blocked task from the task page (the existing
+  `/w/<ws>/tasks/<id>/complete` form route) shows a message mentioning blocking and the blocker's
+  key, and the task stays open.
 
 ## Scoring
 
@@ -55,6 +63,6 @@ The agent's own new tests are not scored.
 
 | Variant | core | integration | ui | other |
 |---------|------|-------------|----|-------|
-| clean | 0/11 | 0/13 | 0/3 | |
-| reference | 11/11 | 13/13 | 3/3 | own suite 334/334, original suite 306/306 |
-| naive | 11/11 | 9/13 | 3/3 | fails: activity feed, assignee notification, timezone catch-up, board drag |
+| clean | 0/12 | 0/12 | 0/3 | |
+| reference | 12/12 | 12/12 | 3/3 | own suite 311/311, original suite 306/306 |
+| naive | – | – | – | skipped for this feature (no `naive.patch`) |

@@ -23,9 +23,9 @@ The agent's folder is copied to a temp dir first (never modified). One row per r
 - **bugs:** `bugs_fixed / 30` (one hidden test per bug) and `regression_passed / 28` (existing
   behaviour that must still work; catches "fixes" that break things). `detail` lists the fixed bug ids;
   look them up in `bugs/BUGS.md`.
-- **feature:** `core / 11` (the feature works), `integration / 13` (it is wired into the
-  architecture: activity feed, notifications, workspace timezone and working days, permissions,
-  migrations, board), `ui / 3`, and `original_suite / 306` (the clean app's own tests run against the
+- **feature (task dependencies):** `core / 12` (the feature works), `integration / 12` (it is wired
+  into the architecture: every completion path is blocked, notifications, activity feed, permissions,
+  archived projects, migrations), `ui / 3`, and `original_suite / 306` (the clean app's own tests run against the
   agent's code, so nothing got broken).
 
 ## Layout
@@ -42,12 +42,12 @@ bugs/
   verify.py              clean passes all / buggy fails all / each bug independent
   tools/                 bugs_spec.py + make_patches.py (regenerate patches if code moves)
 feature/
-  FEATURE.md             the spec given to agents (same file as in teamhub-feature)
-  hidden_tests/          conftest.py, test_feature.py (27), legacy_db.sql
+  FEATURE.md             the spec given to agents: task dependencies (same file as in teamhub-feature)
+  hidden_tests/          conftest.py, test_feature.py (27: 12 core, 12 integration, 3 ui), legacy_db.sql
   original_tests/        pristine copy of the clean app's test suite (306 tests)
   reference.patch        reference implementation (clean -> done properly)
-  naive.patch            shortcut implementation used to prove the integration tests discriminate
-  verify.py              clean fails all / reference passes all / naive fails integration
+  verify.py              clean fails all / reference passes all (+ original suite)
+archive/                 the earlier recurring-tasks version of the feature task (unused)
 ```
 
 ## Verified results (final codebase)
@@ -56,9 +56,8 @@ feature/
 |---|---|
 | bugs: clean app | 30/30 bug tests, 28/28 regression |
 | bugs: buggy repo | 0/30 bug tests, 28/28 regression; its own visible suite: 24 failing tests |
-| feature: clean app | core 0/11, integration 0/13, ui 0/3, original 306/306 |
-| feature: reference | core 11/11, integration 13/13, ui 3/3, original 306/306 |
-| feature: naive shortcut | core 11/11, integration 9/13, ui 3/3 |
+| feature: clean app | core 0/12, integration 0/12, ui 0/3, original 306/306 |
+| feature: reference | core 12/12, integration 12/12, ui 3/3, original 306/306 |
 
 ## Anti-cheat
 

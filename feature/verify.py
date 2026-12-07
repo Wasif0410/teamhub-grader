@@ -1,15 +1,14 @@
-"""Sanity-check the feature grader against known implementations.
+"""Sanity-check the feature grader (task dependencies) against known implementations.
 
     uv run --no-project python verify.py [--clean PATH_TO_CLEAN_APP] [--skip-naive]
 
-Builds three variants from the clean app in temporary folders (the clean app
-itself is never modified):
+Builds variants from the clean app in temporary folders (the clean app itself
+is never modified):
 
 * clean      - the app as shipped to agents: every hidden test must fail;
 * reference  - clean + reference.patch: every hidden test must pass, and the
                original suite (original_tests/) plus the patch's own tests pass;
-* naive      - reference + naive.patch (next occurrence inserted straight
-               through the ORM from the API routes, "today" taken in UTC):
+* naive      - only if naive.patch exists (applied on top of reference.patch):
                core tests should mostly pass, several integration tests fail.
 
 Exit status is 0 when all expectations hold.
@@ -113,7 +112,7 @@ def main() -> int:
         print(f"reference  original suite: {sum(g for _, g in orig)}/{len(orig)}")
         ok &= bool(orig) and all(g for _, g in orig)
 
-        if not args.skip_naive:
+        if not args.skip_naive and (HERE / "naive.patch").exists():
             app = build(args.clean, tmp / "naive", [HERE / "reference.patch", HERE / "naive.patch"])
             res = pytest(app, "grader_hidden", "hidden")
             groups = summary(res)
